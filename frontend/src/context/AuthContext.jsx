@@ -38,12 +38,22 @@ export function AuthProvider({ children }) {
 
   const register = async (full_name, email, password) => {
     const res = await api.register({ full_name, email, password });
-    localStorage.setItem('trademind_token', res.access_token);
-    setUser(res.user);
-    return res.user;
+    if (res.access_token) {
+      localStorage.setItem('trademind_token', res.access_token);
+      setUser(res.user);
+    }
+    return res;
   };
 
-  const logout = () => {
+  const logout = async () => {
+    const token = localStorage.getItem('trademind_token');
+    if (token) {
+      try {
+        await api.logout();
+      } catch {
+        // Proceed clearing client session even if token already expired
+      }
+    }
     localStorage.removeItem('trademind_token');
     setUser(null);
   };
@@ -57,8 +67,24 @@ export function AuthProvider({ children }) {
     }
   };
 
+  const updatePreferences = async (prefs) => {
+    const updated = await api.updatePreferences(prefs);
+    setUser((prev) => (prev ? { ...prev, preferences: updated } : prev));
+    return updated;
+  };
+
   return (
-    <AuthContext.Provider value={{ user, loading, login, register, logout, refreshUser }}>
+    <AuthContext.Provider
+      value={{
+        user,
+        loading,
+        login,
+        register,
+        logout,
+        refreshUser,
+        updatePreferences,
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );

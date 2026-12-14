@@ -7,7 +7,7 @@ from typing import Any, Callable, Optional
 
 from app.brokers import paper_broker
 from app.config import settings
-from app.database.base import DatabaseRepository
+from app.database.base import DatabaseRepository, UserId
 from app.services.market_data import get_stock_info, normalize_indian_symbol
 from app.services.risk_manager import (
     RiskCheckError,
@@ -29,7 +29,7 @@ def _fill_order_record(
     stop_loss_price: Optional[float] = None,
     take_profit_price: Optional[float] = None,
 ) -> dict[str, Any]:
-    user_id = int(user["id"])
+    user_id = user["id"]
     symbol = order["symbol"]
     side = order["side"]
     quantity = int(order["quantity"])
@@ -143,7 +143,7 @@ def _should_trigger_order(order: dict[str, Any], latest_price: float) -> bool:
 
 def execute_paper_order(
     repo: DatabaseRepository,
-    user_id: int,
+    user_id: UserId,
     symbol: str,
     side: str,
     quantity: int,
@@ -228,10 +228,10 @@ def execute_paper_order(
 
 
 def cancel_paper_order(
-    repo: DatabaseRepository, user_id: int, order_id: int
+    repo: DatabaseRepository, user_id: UserId, order_id: int
 ) -> dict[str, Any]:
     order = repo.get_order_by_id(order_id)
-    if not order or int(order["user_id"]) != user_id:
+    if not order or str(order["user_id"]) != str(user_id):
         raise PaperTradingError("Order not found for this account.")
     if order["status"] != "PENDING":
         raise PaperTradingError(f"Only PENDING orders can be cancelled (current status: {order['status']}).")
@@ -258,7 +258,7 @@ def evaluate_pending_orders_and_triggers(
     for order in repo.get_pending_orders(symbol=symbol):
         if not _should_trigger_order(order, latest_price):
             continue
-        user = repo.get_user_by_id(int(order["user_id"]))
+        user = repo.get_user_by_id(order["user_id"])
         if not user:
             continue
         try:
@@ -271,9 +271,9 @@ def evaluate_pending_orders_and_triggers(
                 stop_loss_price=order.get("stop_loss_price") if order["side"] == "BUY" else None,
                 take_profit_price=order.get("take_profit_price") if order["side"] == "BUY" else None,
             )
-            events.append({"user_id": int(user["id"]), "symbol": symbol, "message": res["message"]})
+            events.append({"user_id": user["id"], "symbol": symbol, "message": res["message"]})
         except PaperTradingError as exc:
-            events.append({"user_id": int(user["id"]), "symbol": symbol, "message": f"Order #{order['id']} rejected: {exc}"})
+            events.append({"user_id": user["id"], "symbol": symbol, "message": f"Order #{order['id']} rejected: {exc}"})
 
     # 2. Holding-level attached Stop-Loss / Take-Profit triggers
     for h in repo.get_holdings_with_triggers(symbol=symbol):
@@ -290,11 +290,11 @@ def evaluate_pending_orders_and_triggers(
         if not trigger_type:
             continue
 
-        user = repo.get_user_by_id(int(h["user_id"]))
+        user = repo.get_user_by_id(h["user_id"])
         if not user:
             continue
         order = repo.create_order(
-            user_id=int(user["id"]),
+            user_id=user["id"],
             symbol=symbol,
             side="SELL",
             order_type=trigger_type,
@@ -314,7 +314,7 @@ def evaluate_pending_orders_and_triggers(
                 exec_price=latest_price,
                 data_source=data_source,
             )
-            events.append({"user_id": int(user["id"]), "symbol": symbol, "message": res["message"]})
+            events.append({"user_id": user["id"], "symbol": symbol, "message": res["message"]})
         except PaperTradingError:
             pass
 
@@ -323,7 +323,7 @@ def evaluate_pending_orders_and_triggers(
 
 def build_portfolio_summary(
     repo: DatabaseRepository,
-    user_id: int,
+    user_id: UserId,
     quote_lookup: Callable[[str], dict[str, Any]] = get_stock_info,
 ) -> dict[str, Any]:
     user = repo.get_user_by_id(user_id)

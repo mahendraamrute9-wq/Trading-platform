@@ -76,12 +76,36 @@ async function request(path, options = {}) {
 }
 
 export const api = {
-  // Auth
+  // Auth & Preferences
   register: (payload) =>
     request('/auth/register', { method: 'POST', body: JSON.stringify(payload) }),
   login: (payload) =>
     request('/auth/login', { method: 'POST', body: JSON.stringify(payload) }),
+  logout: () => request('/auth/logout', { method: 'POST' }),
+  forgotPassword: (email) =>
+    request('/auth/forgot-password', { method: 'POST', body: JSON.stringify({ email }) }),
+  resetPassword: (token, new_password) =>
+    request('/auth/reset-password', {
+      method: 'POST',
+      body: JSON.stringify({ token, new_password }),
+    }),
   me: () => request('/auth/me'),
+  getPreferences: () => request('/auth/preferences'),
+  updatePreferences: (payload) =>
+    request('/auth/preferences', { method: 'PUT', body: JSON.stringify(payload) }),
+
+  // Admin
+  adminListUsers: () => request('/admin/users'),
+  adminUpdateUserStatus: (userId, status) =>
+    request(`/admin/users/${encodeURIComponent(userId)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    }),
+  adminUpdateUserRole: (userId, role) =>
+    request(`/admin/users/${encodeURIComponent(userId)}/role`, {
+      method: 'PATCH',
+      body: JSON.stringify({ role }),
+    }),
 
   // Stocks
   searchStocks: (q = '', exchange = '') => {
@@ -99,6 +123,7 @@ export const api = {
   // AI
   getPrediction: (symbol, horizonDays = 5) =>
     request(`/ai/predict/${encodeURIComponent(symbol)}?horizon_days=${horizonDays}`),
+  getMyAIHistory: (limit = 20) => request(`/ai/my-history?limit=${limit}`),
   getAIPerformance: (symbol, horizonDays = 5, txCostBps = 10) =>
     request(
       `/ai/performance/${encodeURIComponent(symbol)}?horizon_days=${horizonDays}&transaction_cost_bps=${txCostBps}`

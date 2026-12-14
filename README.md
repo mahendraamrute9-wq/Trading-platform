@@ -99,7 +99,13 @@ Recommended Render Web Service settings:
   - `PRICE_CACHE_TTL_SECONDS=60` & `STALE_CACHE_THRESHOLD_SECONDS=300`
   - `MAX_ORDER_VALUE_INR=50000` & `MAX_POSITION_EXPOSURE_PCT=50` & `MAX_OPEN_POSITIONS=15`
   - `ENABLE_BACKGROUND_SCHEDULER=true`
-  - Future Supabase (optional): `DATABASE_BACKEND=supabase`, `SUPABASE_URL`, `SUPABASE_KEY` (see `backend/app/database/supabase_schema.sql` for RLS policies)
+  - **Supabase Authentication & PostgreSQL RLS**:
+    - `DATABASE_BACKEND=supabase` & `AUTH_PROVIDER=supabase` (auto-enabled when `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY` are set)
+    - `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` (kept server-side only; apply `backend/app/database/supabase_schema.sql` for RLS policies)
+  - **Admin & Password Reset**:
+    - `ADMIN_EMAILS=admin@yourdomain.com` (comma-separated emails granted `admin` role on signup for `/admin` user access management)
+    - `PASSWORD_RESET_REDIRECT_URL=https://your-vercel-app.vercel.app/auth?mode=reset`
+    - Optional SMTP for local auth mode: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`
   - Future Broker Placeholders (kept server-side, live trading disabled): `ZERODHA_API_KEY`, `UPSTOX_CLIENT_ID`, `ANGELONE_API_KEY`
 
 ### 6. Deploying the Frontend on Vercel

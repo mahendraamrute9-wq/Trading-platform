@@ -2,11 +2,21 @@
 
 from __future__ import annotations
 
-from typing import Literal, Optional
+from typing import Literal, Optional, Union
 from pydantic import BaseModel, Field, field_validator
 
 
-# --- Auth ---
+# --- Auth & User Preferences ---
+class TradingPreferences(BaseModel):
+    default_exchange: Literal["NSE", "BSE"] = "NSE"
+    default_horizon_days: int = Field(default=5, ge=1, le=20)
+    default_order_type: Literal["MARKET", "LIMIT"] = "MARKET"
+    default_timeframe: Literal["1mo", "3mo", "6mo", "1y", "2y", "5y"] = "6mo"
+    show_sma20: bool = True
+    show_ema20: bool = True
+    show_sma50: bool = False
+
+
 class UserRegisterRequest(BaseModel):
     full_name: str = Field(..., min_length=2, max_length=80)
     email: str = Field(..., min_length=5, max_length=120)
@@ -31,19 +41,63 @@ class UserLoginRequest(BaseModel):
         return v.strip().lower()
 
 
+class ForgotPasswordRequest(BaseModel):
+    email: str
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, v: str) -> str:
+        return v.strip().lower()
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str = Field(..., min_length=10)
+    new_password: str = Field(..., min_length=6, max_length=128)
+
+
 class UserResponse(BaseModel):
-    id: int
+    id: Union[int, str]
     full_name: str
     email: str
+    role: Literal["user", "admin"] = "user"
+    status: Literal["active", "suspended"] = "active"
     virtual_balance: float
     realised_pnl: float
+    preferences: TradingPreferences = Field(default_factory=TradingPreferences)
+    last_login_at: Optional[str] = None
     created_at: str
 
 
 class AuthResponse(BaseModel):
-    access_token: str
+    access_token: str = ""
     token_type: str = "bearer"
+    requires_email_confirmation: bool = False
+    message: str = "Authenticated successfully."
     user: UserResponse
+
+
+class MessageResponse(BaseModel):
+    message: str
+
+
+class AdminUserItem(BaseModel):
+    id: Union[int, str]
+    full_name: str
+    email: str
+    role: Literal["user", "admin"]
+    status: Literal["active", "suspended"]
+    virtual_balance: float
+    realised_pnl: float
+    last_login_at: Optional[str] = None
+    created_at: str
+
+
+class AdminUpdateStatusRequest(BaseModel):
+    status: Literal["active", "suspended"]
+
+
+class AdminUpdateRoleRequest(BaseModel):
+    role: Literal["user", "admin"]
 
 
 # --- Market Data ---

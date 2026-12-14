@@ -12,22 +12,46 @@ SAMPLE_DATA_DIR = BASE_DIR / "sample_data"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 SAMPLE_DATA_DIR.mkdir(parents=True, exist_ok=True)
 
+DEFAULT_TRADING_PREFERENCES: dict[str, object] = {
+    "default_exchange": "NSE",
+    "default_horizon_days": 5,
+    "default_order_type": "MARKET",
+    "default_timeframe": "6mo",
+    "show_sma20": True,
+    "show_ema20": True,
+    "show_sma50": False,
+}
+
 
 class Settings:
     APP_NAME: str = "TradeMind AI"
-    APP_VERSION: str = "2.0.0"
+    APP_VERSION: str = "2.1.0"
 
     # Trading mode enforcement: PAPER TRADING is the only active mode
     TRADING_MODE: str = "PAPER"
     LIVE_TRADING_ENABLED: bool = False
 
-    # Database configuration (SQLite default; architecture ready for Supabase)
-    DATABASE_BACKEND: str = os.getenv("DATABASE_BACKEND", "sqlite")
+    # Supabase configuration (never exposed to frontend)
+    SUPABASE_URL: str = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
+    SUPABASE_ANON_KEY: str = os.getenv(
+        "SUPABASE_ANON_KEY", os.getenv("SUPABASE_KEY", "")
+    ).strip()
+    SUPABASE_SERVICE_ROLE_KEY: str = os.getenv(
+        "SUPABASE_SERVICE_ROLE_KEY", os.getenv("SUPABASE_KEY", "")
+    ).strip()
+
+    # Database backend: uses Supabase when DATABASE_BACKEND=supabase, else SQLite
+    DATABASE_BACKEND: str = os.getenv(
+        "DATABASE_BACKEND",
+        "supabase" if (SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY) else "sqlite",
+    ).lower()
     SQLITE_DB_PATH: Path = Path(os.getenv("SQLITE_DB_PATH", str(DATA_DIR / "trademind.db")))
 
-    # Future Supabase configuration placeholders (never exposed to frontend)
-    SUPABASE_URL: str = os.getenv("SUPABASE_URL", "")
-    SUPABASE_KEY: str = os.getenv("SUPABASE_KEY", "")
+    # Authentication provider: uses Supabase Auth when configured, else local PBKDF2 + JWT
+    AUTH_PROVIDER: str = os.getenv(
+        "AUTH_PROVIDER",
+        "supabase" if (SUPABASE_URL and SUPABASE_ANON_KEY) else "local",
+    ).lower()
 
     # Future Broker API placeholders (disabled in paper trading mode; never exposed to frontend)
     ZERODHA_API_KEY: str = os.getenv("ZERODHA_API_KEY", "")
@@ -37,6 +61,22 @@ class Settings:
     # Auth configuration (local HMAC-SHA256 JWT - no paid auth service needed)
     JWT_SECRET: str = os.getenv("TRADEMIND_JWT_SECRET", "trademind-local-dev-secret-change-in-prod")
     JWT_EXPIRY_HOURS: int = 72
+    PASSWORD_RESET_EXPIRY_MINUTES: int = 15
+    PASSWORD_RESET_REDIRECT_URL: str = os.getenv(
+        "PASSWORD_RESET_REDIRECT_URL", "http://localhost:5173/auth?mode=reset"
+    )
+    ADMIN_EMAILS: set[str] = {
+        e.strip().lower()
+        for e in os.getenv("ADMIN_EMAILS", "").split(",")
+        if e.strip()
+    }
+
+    # Optional SMTP email settings for local password reset delivery
+    SMTP_HOST: str = os.getenv("SMTP_HOST", "")
+    SMTP_PORT: int = int(os.getenv("SMTP_PORT", "587"))
+    SMTP_USER: str = os.getenv("SMTP_USER", "")
+    SMTP_PASSWORD: str = os.getenv("SMTP_PASSWORD", "")
+    SMTP_FROM: str = os.getenv("SMTP_FROM", "noreply@trademind.local")
 
     # Paper trading & risk management defaults
     INITIAL_VIRTUAL_BALANCE: float = 100_000.0  # ₹1,00,000.00 INR

@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
 from app.database import repo
-from app.routers import ai, auth, stocks, stream, system, trading, watchlist
+from app.routers import admin, ai, auth, stocks, stream, system, trading, watchlist
 from app.services.scheduler import market_scheduler
 
 
@@ -54,6 +54,7 @@ async def add_security_headers(request: Request, call_next):
 
 
 app.include_router(auth.router)
+app.include_router(admin.router)
 app.include_router(stocks.router)
 app.include_router(ai.router)
 app.include_router(trading.router)

@@ -15,6 +15,7 @@ export default function DashboardPage() {
   const [portfolio, setPortfolio] = useState(null);
   const [watchlist, setWatchlist] = useState([]);
   const [overview, setOverview] = useState([]);
+  const [aiHistory, setAiHistory] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -22,14 +23,16 @@ export default function DashboardPage() {
     setLoading(true);
     setError('');
     try {
-      const [pf, wl, ov] = await Promise.all([
+      const [pf, wl, ov, myAi] = await Promise.all([
         api.getPortfolio(),
         api.getWatchlist(),
         api.getMarketOverview(),
+        api.getMyAIHistory(6).catch(() => []),
       ]);
       setPortfolio(pf);
       setWatchlist(wl);
       setOverview(ov);
+      setAiHistory(myAi);
       await refreshUser();
     } catch (err) {
       setError(err.message || 'Failed to load dashboard data.');
@@ -258,6 +261,50 @@ export default function DashboardPage() {
           </Link>
         </section>
       </div>
+
+      {/* Saved User AI Prediction History */}
+      <section className="rounded-xl border border-navy-700 bg-navy-900 p-5">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-lg font-semibold text-white">Your Recent AI Prediction History</h2>
+            <p className="text-xs text-slate-400">
+              Private experimental signal snapshots saved to your account so you can continue where you left off.
+            </p>
+          </div>
+          <Link to="/stocks" className="text-xs font-medium text-sky-400 hover:underline">
+            Run new analysis →
+          </Link>
+        </div>
+
+        {aiHistory.length === 0 ? (
+          <p className="text-xs text-slate-400">
+            No saved AI analyses yet. Open any stock page to generate and save a Random Forest prediction.
+          </p>
+        ) : (
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {aiHistory.map((item) => (
+              <Link
+                key={item.id}
+                to={`/stocks/${encodeURIComponent(item.symbol)}`}
+                className="flex items-center justify-between rounded-xl border border-navy-700 bg-navy-950/70 p-3 transition hover:border-sky-500/50"
+              >
+                <div>
+                  <div className="font-semibold text-white">{item.symbol}</div>
+                  <div className="font-num text-xs text-slate-400">
+                    {formatINR(item.latest_close)} • {item.horizon_days}D • {item.as_of_date}
+                  </div>
+                </div>
+                <div className="text-right">
+                  <SignalBadge signal={item.signal} size="sm" />
+                  <div className="font-num mt-1 text-[11px] text-slate-400">
+                    {Number(item.confidence).toFixed(1)}% conf
+                  </div>
+                </div>
+              </Link>
+            ))}
+          </div>
+        )}
+      </section>
     </div>
   );
 }

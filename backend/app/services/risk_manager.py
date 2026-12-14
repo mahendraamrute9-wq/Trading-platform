@@ -63,7 +63,7 @@ def validate_order_risk(
     )
     order_value = round(exec_ref_price * quantity, 2)
 
-    user_id = int(user["id"])
+    user_id = user["id"]
     pending_orders = repo.get_orders(user_id, status="PENDING", limit=200)
     holdings = repo.get_holdings(user_id)
     existing_holding = repo.get_holding(user_id, symbol)

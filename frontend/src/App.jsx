@@ -11,6 +11,7 @@ import StockDetailPage from './pages/StockDetailPage';
 import PaperTradingPage from './pages/PaperTradingPage';
 import AIPerformancePage from './pages/AIPerformancePage';
 import WatchlistPage from './pages/WatchlistPage';
+import AdminDashboardPage from './pages/AdminDashboardPage';
 
 function ProtectedRoute({ children }) {
   const { user, loading } = useAuth();
@@ -23,6 +24,24 @@ function ProtectedRoute({ children }) {
   }
   if (!user) {
     return <Navigate to="/auth?mode=login" replace />;
+  }
+  return children;
+}
+
+function AdminRoute({ children }) {
+  const { user, loading } = useAuth();
+  if (loading) {
+    return (
+      <div className="flex min-h-[50vh] items-center justify-center text-sm text-slate-400">
+        Verifying admin access...
+      </div>
+    );
+  }
+  if (!user) {
+    return <Navigate to="/auth?mode=login" replace />;
+  }
+  if (user.role !== 'admin') {
+    return <Navigate to="/dashboard" replace />;
   }
   return children;
 }
@@ -64,6 +83,14 @@ export default function App() {
                     <ProtectedRoute>
                       <WatchlistPage />
                     </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/admin"
+                  element={
+                    <AdminRoute>
+                      <AdminDashboardPage />
+                    </AdminRoute>
                   }
                 />
                 <Route path="*" element={<Navigate to="/" replace />} />

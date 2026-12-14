@@ -1,12 +1,16 @@
 -- TradeMind AI Supabase / PostgreSQL Schema with Row Level Security (RLS)
--- Apply this migration when switching DATABASE_BACKEND=supabase.
+-- Apply this migration when using Supabase Authentication & PostgreSQL persistence.
 
 create table if not exists public.users (
   id uuid primary key references auth.users(id) on delete cascade,
   full_name text not null,
   email text not null unique,
+  role text not null default 'user' check (role in ('user', 'admin')),
+  status text not null default 'active' check (status in ('active', 'suspended')),
   virtual_balance numeric(14,2) not null default 100000.00,
   realised_pnl numeric(14,2) not null default 0.00,
+  preferences_json jsonb not null default '{"default_exchange":"NSE","default_horizon_days":5,"default_order_type":"MARKET","default_timeframe":"6mo","show_sma20":true,"show_ema20":true,"show_sma50":false}'::jsonb,
+  last_login_at timestamptz,
   created_at timestamptz not null default now()
 );
 
@@ -72,6 +76,7 @@ create table if not exists public.market_cache (
 
 create table if not exists public.ai_predictions (
   id bigint generated always as identity primary key,
+  user_id uuid references public.users(id) on delete cascade,
   symbol text not null,
   signal text not null check (signal in ('BUY', 'SELL', 'HOLD')),
   predicted_direction text not null,
@@ -88,7 +93,20 @@ create table if not exists public.ai_predictions (
   created_at timestamptz not null default now()
 );
 
--- Enable Row Level Security (RLS) on all user-owned tables
+-- Helper to verify active admin role without exposing sensitive columns
+create or replace function public.is_active_admin()
+returns boolean
+language sql
+security definer
+stable
+as $$
+  select exists (
+    select 1 from public.users
+    where id = auth.uid() and role = 'admin' and status = 'active'
+  );
+$$;
+
+-- Enable Row Level Security (RLS) on all tables
 alter table public.users enable row level security;
 alter table public.holdings enable row level security;
 alter table public.orders enable row level security;
@@ -97,9 +115,19 @@ alter table public.watchlist enable row level security;
 alter table public.market_cache enable row level security;
 alter table public.ai_predictions enable row level security;
 
--- User-scoped RLS policies
-create policy "Users can view own profile" on public.users for select using (auth.uid() = id);
-create policy "Users can update own profile" on public.users for update using (auth.uid() = id);
+-- User-scoped RLS policies (strict per-user isolation)
+create policy "Users view own profile or admin views all"
+  on public.users for select
+  using (auth.uid() = id or public.is_active_admin());
+
+create policy "Users update own profile or admin manages access"
+  on public.users for update
+  using (auth.uid() = id or public.is_active_admin())
+  with check (auth.uid() = id or public.is_active_admin());
+
+create policy "Users insert own profile on signup"
+  on public.users for insert
+  with check (auth.uid() = id);
 
 create policy "Users manage own holdings" on public.holdings
   for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
@@ -113,6 +141,11 @@ create policy "Users view own transactions" on public.transactions
 create policy "Users manage own watchlist" on public.watchlist
   for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
 
--- Market data & AI prediction snapshots are read-only for authenticated clients
-create policy "Read market cache" on public.market_cache for select using (true);
-create policy "Read AI predictions" on public.ai_predictions for select using (true);
+create policy "Read market cache" on public.market_cache
+  for select using (true);
+
+create policy "Users read own or public AI predictions" on public.ai_predictions
+  for select using (user_id is null or auth.uid() = user_id);
+
+create policy "Users insert own AI predictions" on public.ai_predictions
+  for insert with check (auth.uid() = user_id);

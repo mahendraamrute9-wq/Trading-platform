@@ -241,6 +241,7 @@ def predict_stock(
     symbol: str,
     horizon_days: int = settings.DEFAULT_PREDICTION_HORIZON_DAYS,
     persist: bool = True,
+    user_id: Optional[Any] = None,
 ) -> dict[str, Any]:
     df, meta, data_source, data_notice, fetched_at = market_data.fetch_historical_ohlcv(symbol)
     freshness = market_data.compute_freshness_status(data_source, fetched_at)
@@ -254,7 +255,7 @@ def predict_stock(
     )
     if persist:
         try:
-            repo.save_ai_prediction(pred)
+            repo.save_ai_prediction(pred, user_id=user_id)
         except Exception:
             pass
     return pred

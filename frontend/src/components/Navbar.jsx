@@ -11,6 +11,7 @@ import {
   Menu,
   Radio,
   Search,
+  ShieldCheck,
   Sparkles,
   X,
 } from 'lucide-react';
@@ -33,11 +34,17 @@ export default function Navbar() {
   const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
 
+  const navItems = user
+    ? user.role === 'admin'
+      ? [...AUTH_NAV_ITEMS, { to: '/admin', label: 'Admin', icon: ShieldCheck }]
+      : AUTH_NAV_ITEMS
+    : [{ to: '/stocks', label: 'Explore Markets', icon: Search }];
+
   const isCurrent = (path) =>
     location.pathname === path || (path !== '/' && location.pathname.startsWith(`${path}/`));
 
-  const handleLogout = () => {
-    logout();
+  const handleLogout = async () => {
+    await logout();
     setMobileOpen(false);
     navigate('/');
   };
@@ -103,8 +110,7 @@ export default function Navbar() {
         </Link>
 
         <nav aria-label="Primary" className="hidden items-center gap-1 lg:flex">
-          {(user ? AUTH_NAV_ITEMS : [{ to: '/stocks', label: 'Explore Markets', icon: Search }]).map(
-            (item) => {
+          {navItems.map((item) => {
               const Icon = item.icon;
               const active = isCurrent(item.to);
               return (
@@ -118,8 +124,7 @@ export default function Navbar() {
                   <span>{item.label}</span>
                 </Link>
               );
-            }
-          )}
+            })}
         </nav>
 
         <div className="flex items-center gap-2.5">
@@ -178,7 +183,7 @@ export default function Navbar() {
         >
           <ul className="flex flex-col gap-1">
             {(user
-              ? AUTH_NAV_ITEMS
+              ? navItems
               : [
                   { to: '/', label: 'Home', icon: Activity },
                   { to: '/stocks', label: 'Explore Markets', icon: Search },

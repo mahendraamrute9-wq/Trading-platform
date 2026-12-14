@@ -29,24 +29,26 @@ const PERIODS = [
 export default function StockDetailPage() {
   const { symbol: rawSymbol } = useParams();
   const symbol = decodeURIComponent(rawSymbol || 'RELIANCE.NS');
-  const { user, refreshUser } = useAuth();
+  const { user, refreshUser, updatePreferences } = useAuth();
   const { refreshTick } = useLiveMarket();
 
+  const prefs = user?.preferences || {};
   const [info, setInfo] = useState(null);
   const [history, setHistory] = useState(null);
   const [prediction, setPrediction] = useState(null);
-  const [period, setPeriod] = useState('6mo');
-  const [horizon, setHorizon] = useState(5);
-  const [showSma20, setShowSma20] = useState(true);
-  const [showEma20, setShowEma20] = useState(true);
-  const [showSma50, setShowSma50] = useState(false);
+  const [period, setPeriod] = useState(prefs.default_timeframe || '6mo');
+  const [horizon, setHorizon] = useState(prefs.default_horizon_days || 5);
+  const [showSma20, setShowSma20] = useState(prefs.show_sma20 ?? true);
+  const [showEma20, setShowEma20] = useState(prefs.show_ema20 ?? true);
+  const [showSma50, setShowSma50] = useState(prefs.show_sma50 ?? false);
+  const [prefsSavedMsg, setPrefsSavedMsg] = useState('');
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
   const [inWatchlist, setInWatchlist] = useState(false);
   const [side, setSide] = useState('BUY');
-  const [orderType, setOrderType] = useState('MARKET');
+  const [orderType, setOrderType] = useState(prefs.default_order_type || 'MARKET');
   const [qty, setQty] = useState(1);
   const [limitPrice, setLimitPrice] = useState('');
   const [stopLossPrice, setStopLossPrice] = useState('');
@@ -298,6 +300,31 @@ export default function StockDetailPage() {
                 />
                 SMA 50
               </label>
+              {user && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await updatePreferences({
+                        default_exchange: info?.exchange === 'BSE' ? 'BSE' : 'NSE',
+                        default_horizon_days: horizon,
+                        default_order_type: orderType,
+                        default_timeframe: period,
+                        show_sma20: showSma20,
+                        show_ema20: showEma20,
+                        show_sma50: showSma50,
+                      });
+                      setPrefsSavedMsg('Saved!');
+                      setTimeout(() => setPrefsSavedMsg(''), 2500);
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  className="rounded-md border border-navy-700 bg-navy-800 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:border-sky-500/50"
+                >
+                  {prefsSavedMsg || 'Save Preferences'}
+                </button>
+              )}
             </div>
           </div>
 
