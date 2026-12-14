@@ -1,0 +1,55 @@
+"""AI Prediction Engine and Walk-Forward Backtesting router."""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, HTTPException, Query
+
+from app.config import settings
+from app.models.schemas import AIPerformanceResponse, PredictionResponse
+from app.services.ai_engine import (
+    InsufficientDataError,
+    evaluate_and_backtest,
+    predict_stock,
+)
+from app.services.market_data import MarketDataError
+
+router = APIRouter(prefix="/api/ai", tags=["ai"])
+
+
+@router.get("/predict/{symbol}", response_model=PredictionResponse)
+def predict(
+    symbol: str,
+    horizon_days: int = Query(
+        default=settings.DEFAULT_PREDICTION_HORIZON_DAYS, ge=1, le=20
+    ),
+) -> PredictionResponse:
+    try:
+        result = predict_stock(symbol, horizon_days=horizon_days)
+        return PredictionResponse(**result)
+    except MarketDataError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except InsufficientDataError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/performance/{symbol}", response_model=AIPerformanceResponse)
+def performance(
+    symbol: str,
+    horizon_days: int = Query(
+        default=settings.DEFAULT_PREDICTION_HORIZON_DAYS, ge=1, le=20
+    ),
+    transaction_cost_bps: float = Query(
+        default=settings.DEFAULT_BACKTEST_TX_COST_BPS, ge=0.0, le=100.0
+    ),
+) -> AIPerformanceResponse:
+    try:
+        result = evaluate_and_backtest(
+            symbol=symbol,
+            horizon_days=horizon_days,
+            transaction_cost_bps=transaction_cost_bps,
+        )
+        return AIPerformanceResponse(**result)
+    except MarketDataError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except InsufficientDataError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc

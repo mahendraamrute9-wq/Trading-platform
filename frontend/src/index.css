@@ -1,0 +1,228 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+  accent-color: #38bdf8;
+  --scrollbar-thumb: #334155;
+  --scrollbar-track: #0b1120;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+@supports not (scrollbar-color: auto) {
+  .scroller {
+    scrollbar-width: auto;
+  }
+  .scroller::-webkit-scrollbar,
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  .scroller::-webkit-scrollbar-thumb,
+  ::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 9999px;
+  }
+  .scroller::-webkit-scrollbar-track,
+  ::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+}
+
+body {
+  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  background-color: #070b14;
+  color: #e2e8f0;
+  margin: 0;
+}
+
+.font-num {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Accessible focus indicator */
+:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 2px;
+}
+
+/* Form validation after user interaction (:user-invalid + fallback) */
+.tm-input {
+  width: 100%;
+  border-radius: 0.5rem;
+  border: 1px solid #263559;
+  background-color: #0b1120;
+  padding: 0.625rem 0.875rem;
+  color: #f1f5f9;
+  font-size: 0.9375rem;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.tm-input:focus {
+  border-color: #38bdf8;
+  outline: none;
+}
+
+.tm-input:is(:user-invalid, .user-invalid-fallback) {
+  border-color: #f43f5e;
+  background-color: rgba(244, 63, 94, 0.08);
+}
+
+.tm-input:is(:user-invalid, .user-invalid-fallback) + .tm-error-msg {
+  display: flex;
+}
+
+.tm-input:user-valid {
+  border-color: #10b981;
+}
+
+.tm-error-msg {
+  display: none;
+  align-items: center;
+  gap: 0.375rem;
+  color: #fda4af;
+  font-size: 0.8125rem;
+  margin-top: 0.35rem;
+}
+
+/* Responsive accessible data table */
+.table-wrapper {
+  overflow: auto;
+  max-inline-size: 100%;
+  max-block-size: min(560px, 75vh);
+  container-type: inline-size;
+  border-radius: 0.75rem;
+  border: 1px solid #1a2540;
+  background-color: #0b1120;
+}
+
+.tm-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 0.875rem;
+}
+
+.tm-table thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+  background-color: #11192c;
+}
+
+.tm-table th {
+  text-align: left;
+  padding: 0.75rem 1rem;
+  font-weight: 600;
+  color: #94a3b8;
+  border-bottom: 1px solid #1a2540;
+  white-space: nowrap;
+}
+
+.tm-table td {
+  padding: 0.75rem 1rem;
+  border-bottom: 1px solid rgba(26, 37, 64, 0.7);
+  vertical-align: middle;
+}
+
+.tm-table tbody tr:hover {
+  background-color: rgba(26, 37, 64, 0.45);
+}
+
+.tm-table tbody th {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 1;
+  background-color: #0b1120;
+  font-weight: 600;
+  color: #f8fafc;
+}
+
+@container (width < 600px) {
+  .tm-table,
+  .tm-table thead,
+  .tm-table tbody,
+  .tm-table tr,
+  .tm-table th,
+  .tm-table td {
+    display: block;
+  }
+
+  .tm-table thead {
+    display: none;
+  }
+
+  .tm-table tr {
+    margin: 0.75rem;
+    border: 1px solid #1a2540;
+    border-radius: 0.625rem;
+    background-color: #11192c;
+    overflow: hidden;
+  }
+
+  .tm-table tbody th {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 2;
+    background-color: #162038;
+    border-bottom: 1px solid #263559;
+  }
+
+  .tm-table td {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.55rem 0.875rem;
+    border-bottom: 1px solid rgba(38, 53, 89, 0.4);
+  }
+
+  .tm-table td:last-child {
+    border-bottom: 0;
+  }
+
+  .tm-table td[data-label]::before {
+    content: attr(data-label);
+    color: #94a3b8;
+    font-size: 0.75rem;
+    font-weight: 500;
+  }
+}
+
+/* Tablist non-color active indicator */
+[role='tablist'] {
+  display: flex;
+  overflow-x: auto;
+  gap: 0.25rem;
+  border-bottom: 1px solid #1a2540;
+}
+
+[role='tab'] {
+  position: relative;
+  flex: none;
+  padding: 0.625rem 1rem;
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: #94a3b8;
+  white-space: nowrap;
+}
+
+[role='tab'][aria-selected='true'] {
+  color: #38bdf8;
+}
+
+[role='tab'][aria-selected='true']::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  border-block-end: 2px solid #38bdf8;
+}
+
+/* Navbar current-page indicator (contrast + shape, not color alone) */
+.nav-link[aria-current='page'] {
+  color: #f8fafc;
+  background-color: #1a2540;
+  border-bottom: 2px solid #38bdf8;
+}

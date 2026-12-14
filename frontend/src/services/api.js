@@ -1,0 +1,93 @@
+const API_BASE = '/api';
+
+export class ApiError extends Error {
+  constructor(message, status) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
+
+function getToken() {
+  return localStorage.getItem('trademind_token');
+}
+
+async function request(path, options = {}) {
+  const headers = {
+    'Content-Type': 'application/json',
+    ...(options.headers || {}),
+  };
+
+  const token = getToken();
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...options,
+    headers,
+  });
+
+  const text = await res.text();
+  let data = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = { detail: text };
+  }
+
+  if (!res.ok) {
+    const detail =
+      typeof data?.detail === 'string'
+        ? data.detail
+        : Array.isArray(data?.detail)
+          ? data.detail.map((e) => e.msg).join(', ')
+          : `Request failed (${res.status})`;
+    throw new ApiError(detail, res.status);
+  }
+
+  return data;
+}
+
+export const api = {
+  // Auth
+  register: (payload) =>
+    request('/auth/register', { method: 'POST', body: JSON.stringify(payload) }),
+  login: (payload) =>
+    request('/auth/login', { method: 'POST', body: JSON.stringify(payload) }),
+  me: () => request('/auth/me'),
+
+  // Stocks
+  searchStocks: (q = '', exchange = '') => {
+    const params = new URLSearchParams();
+    if (q) params.set('q', q);
+    if (exchange) params.set('exchange', exchange);
+    return request(`/stocks/search?${params.toString()}`);
+  },
+  getMarketOverview: () => request('/stocks/overview'),
+  getStockInfo: (symbol, refresh = false) =>
+    request(`/stocks/${encodeURIComponent(symbol)}?refresh=${refresh}`),
+  getStockHistory: (symbol, period = '6mo') =>
+    request(`/stocks/${encodeURIComponent(symbol)}/history?period=${period}`),
+
+  // AI
+  getPrediction: (symbol, horizonDays = 5) =>
+    request(`/ai/predict/${encodeURIComponent(symbol)}?horizon_days=${horizonDays}`),
+  getAIPerformance: (symbol, horizonDays = 5, txCostBps = 10) =>
+    request(
+      `/ai/performance/${encodeURIComponent(symbol)}?horizon_days=${horizonDays}&transaction_cost_bps=${txCostBps}`
+    ),
+
+  // Paper Trading
+  getPortfolio: () => request('/trading/portfolio'),
+  placeOrder: (payload) =>
+    request('/trading/order', { method: 'POST', body: JSON.stringify(payload) }),
+  resetPaperAccount: () => request('/trading/reset', { method: 'POST' }),
+
+  // Watchlist
+  getWatchlist: () => request('/watchlist'),
+  addToWatchlist: (symbol) =>
+    request('/watchlist', { method: 'POST', body: JSON.stringify({ symbol }) }),
+  removeFromWatchlist: (symbol) =>
+    request(`/watchlist/${encodeURIComponent(symbol)}`, { method: 'DELETE' }),
+};
