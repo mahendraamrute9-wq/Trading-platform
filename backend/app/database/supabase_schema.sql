@@ -1,5 +1,5 @@
--- TradeMind AI Supabase / PostgreSQL Schema with Row Level Security (RLS)
--- Apply this migration when using Supabase Authentication & PostgreSQL persistence.
+-- TradeMind AI Safe & Idempotent Supabase / PostgreSQL Migration
+-- Safe to run on fresh or existing Supabase projects (never drops tables or deletes data).
 
 create table if not exists public.users (
   id uuid primary key references auth.users(id) on delete cascade,
@@ -14,6 +14,12 @@ create table if not exists public.users (
   created_at timestamptz not null default now()
 );
 
+-- Safe forward column additions if an earlier schema version already exists
+alter table public.users add column if not exists role text not null default 'user';
+alter table public.users add column if not exists status text not null default 'active';
+alter table public.users add column if not exists preferences_json jsonb not null default '{"default_exchange":"NSE","default_horizon_days":5,"default_order_type":"MARKET","default_timeframe":"6mo","show_sma20":true,"show_ema20":true,"show_sma50":false}'::jsonb;
+alter table public.users add column if not exists last_login_at timestamptz;
+
 create table if not exists public.holdings (
   id bigint generated always as identity primary key,
   user_id uuid not null references public.users(id) on delete cascade,
@@ -25,6 +31,9 @@ create table if not exists public.holdings (
   updated_at timestamptz not null default now(),
   unique (user_id, symbol)
 );
+
+alter table public.holdings add column if not exists stop_loss_price numeric(12,2);
+alter table public.holdings add column if not exists take_profit_price numeric(12,2);
 
 create table if not exists public.orders (
   id bigint generated always as identity primary key,
@@ -58,6 +67,8 @@ create table if not exists public.transactions (
   data_source text not null,
   executed_at timestamptz not null default now()
 );
+
+alter table public.transactions add column if not exists order_id bigint references public.orders(id) on delete set null;
 
 create table if not exists public.watchlist (
   id bigint generated always as identity primary key,
@@ -93,18 +104,93 @@ create table if not exists public.ai_predictions (
   created_at timestamptz not null default now()
 );
 
+alter table public.ai_predictions add column if not exists user_id uuid references public.users(id) on delete cascade;
+
+create table if not exists public.revoked_tokens (
+  token_hash text primary key,
+  expires_at timestamptz not null,
+  revoked_at timestamptz not null default now()
+);
+
+-- Indexes for query performance
+create index if not exists idx_orders_user_status on public.orders(user_id, status);
+create index if not exists idx_transactions_user_id on public.transactions(user_id, id desc);
+create index if not exists idx_ai_predictions_symbol_id on public.ai_predictions(symbol, id desc);
+create index if not exists idx_ai_predictions_user_id on public.ai_predictions(user_id, id desc);
+create index if not exists idx_revoked_tokens_expires on public.revoked_tokens(expires_at);
+
 -- Helper to verify active admin role without exposing sensitive columns
 create or replace function public.is_active_admin()
 returns boolean
 language sql
 security definer
 stable
+set search_path = public
 as $$
   select exists (
     select 1 from public.users
     where id = auth.uid() and role = 'admin' and status = 'active'
   );
 $$;
+
+-- Automatically provision a private ₹1,00,000 paper trading profile on auth.users signup
+create or replace function public.handle_new_auth_user()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  derived_name text;
+begin
+  derived_name := coalesce(
+    nullif(trim(new.raw_user_meta_data->>'full_name'), ''),
+    split_part(coalesce(new.email, 'trader'), '@', 1)
+  );
+
+  insert into public.users (id, full_name, email, role, status, virtual_balance, realised_pnl)
+  values (new.id, derived_name, lower(new.email), 'user', 'active', 100000.00, 0.00)
+  on conflict (id) do nothing;
+
+  insert into public.watchlist (user_id, symbol)
+  values
+    (new.id, 'RELIANCE.NS'),
+    (new.id, 'TCS.NS'),
+    (new.id, 'INFY.NS'),
+    (new.id, 'HDFCBANK.NS')
+  on conflict (user_id, symbol) do nothing;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute function public.handle_new_auth_user();
+
+-- Prevent non-admin client JWTs from self-modifying role, status, or virtual_balance via PostgREST
+create or replace function public.protect_user_sensitive_columns()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if auth.uid() is not null and not public.is_active_admin() then
+    new.role := old.role;
+    new.status := old.status;
+    new.virtual_balance := old.virtual_balance;
+    new.realised_pnl := old.realised_pnl;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_protect_user_sensitive_columns on public.users;
+create trigger trg_protect_user_sensitive_columns
+  before update on public.users
+  for each row execute function public.protect_user_sensitive_columns();
 
 -- Enable Row Level Security (RLS) on all tables
 alter table public.users enable row level security;
@@ -114,38 +200,51 @@ alter table public.transactions enable row level security;
 alter table public.watchlist enable row level security;
 alter table public.market_cache enable row level security;
 alter table public.ai_predictions enable row level security;
+alter table public.revoked_tokens enable row level security;
 
--- User-scoped RLS policies (strict per-user isolation)
+-- Idempotent RLS Policies (strict per-user isolation)
+drop policy if exists "Users view own profile or admin views all" on public.users;
 create policy "Users view own profile or admin views all"
   on public.users for select
   using (auth.uid() = id or public.is_active_admin());
 
+drop policy if exists "Users update own profile or admin manages access" on public.users;
 create policy "Users update own profile or admin manages access"
   on public.users for update
   using (auth.uid() = id or public.is_active_admin())
   with check (auth.uid() = id or public.is_active_admin());
 
+drop policy if exists "Users insert own profile on signup" on public.users;
 create policy "Users insert own profile on signup"
   on public.users for insert
   with check (auth.uid() = id);
 
+drop policy if exists "Users manage own holdings" on public.holdings;
 create policy "Users manage own holdings" on public.holdings
   for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
 
+drop policy if exists "Users manage own orders" on public.orders;
 create policy "Users manage own orders" on public.orders
   for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
 
+drop policy if exists "Users view own transactions" on public.transactions;
 create policy "Users view own transactions" on public.transactions
   for select using (auth.uid() = user_id);
 
+drop policy if exists "Users manage own watchlist" on public.watchlist;
 create policy "Users manage own watchlist" on public.watchlist
   for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
 
+drop policy if exists "Read market cache" on public.market_cache;
 create policy "Read market cache" on public.market_cache
   for select using (true);
 
+drop policy if exists "Users read own or public AI predictions" on public.ai_predictions;
 create policy "Users read own or public AI predictions" on public.ai_predictions
   for select using (user_id is null or auth.uid() = user_id);
 
+drop policy if exists "Users insert own AI predictions" on public.ai_predictions;
 create policy "Users insert own AI predictions" on public.ai_predictions
   for insert with check (auth.uid() = user_id);
+
+-- Note: revoked_tokens has RLS enabled with zero public policies (accessible only via backend Secret Key).

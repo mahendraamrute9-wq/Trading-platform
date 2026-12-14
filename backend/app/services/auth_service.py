@@ -89,15 +89,19 @@ def decode_access_token(token: str) -> Optional[dict[str, Any]]:
 
 
 class SupabaseAuthClient:
-    """HTTP client for Supabase GoTrue Auth REST endpoints."""
+    """HTTP client for Supabase GoTrue Auth REST endpoints (Publishable/Anon + Bearer user JWT)."""
 
-    def __init__(self) -> None:
-        self.base_url = settings.SUPABASE_URL.rstrip("/")
-        self.anon_key = settings.SUPABASE_ANON_KEY
+    @property
+    def base_url(self) -> str:
+        return settings.SUPABASE_URL.rstrip("/")
+
+    @property
+    def publishable_key(self) -> str:
+        return settings.SUPABASE_PUBLISHABLE_KEY
 
     def _headers(self, bearer: Optional[str] = None) -> dict[str, str]:
         headers = {
-            "apikey": self.anon_key,
+            "apikey": self.publishable_key,
             "Content-Type": "application/json",
         }
         if bearer:
@@ -124,6 +128,13 @@ class SupabaseAuthClient:
                         detail="An account with this email already exists. Please log in.",
                     )
                 raise HTTPException(status_code=resp.status_code, detail=msg)
+            # When email confirmation is enabled, Supabase returns 200 with empty identities for duplicate emails
+            user_obj = data.get("user") if isinstance(data.get("user"), dict) else data
+            if isinstance(user_obj, dict) and user_obj.get("identities") == []:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="An account with this email already exists. Please log in.",
+                )
             return data
 
     def sign_in(self, email: str, password: str) -> dict[str, Any]:

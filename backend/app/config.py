@@ -25,32 +25,42 @@ DEFAULT_TRADING_PREFERENCES: dict[str, object] = {
 
 class Settings:
     APP_NAME: str = "TradeMind AI"
-    APP_VERSION: str = "2.1.0"
+    APP_VERSION: str = "2.2.0"
 
     # Trading mode enforcement: PAPER TRADING is the only active mode
     TRADING_MODE: str = "PAPER"
     LIVE_TRADING_ENABLED: bool = False
 
-    # Supabase configuration (never exposed to frontend)
+    # Supabase configuration (supports modern Publishable/Secret keys and legacy anon/service_role keys)
+    # Never exposed to frontend.
     SUPABASE_URL: str = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
-    SUPABASE_ANON_KEY: str = os.getenv(
-        "SUPABASE_ANON_KEY", os.getenv("SUPABASE_KEY", "")
+    SUPABASE_PUBLISHABLE_KEY: str = (
+        os.getenv("SUPABASE_PUBLISHABLE_KEY")
+        or os.getenv("SUPABASE_ANON_KEY")
+        or os.getenv("SUPABASE_KEY")
+        or ""
     ).strip()
-    SUPABASE_SERVICE_ROLE_KEY: str = os.getenv(
-        "SUPABASE_SERVICE_ROLE_KEY", os.getenv("SUPABASE_KEY", "")
+    SUPABASE_SECRET_KEY: str = (
+        os.getenv("SUPABASE_SECRET_KEY")
+        or os.getenv("SUPABASE_SERVICE_ROLE_KEY")
+        or ""
     ).strip()
 
-    # Database backend: uses Supabase when DATABASE_BACKEND=supabase, else SQLite
+    # Backward-compatible aliases
+    SUPABASE_ANON_KEY: str = SUPABASE_PUBLISHABLE_KEY
+    SUPABASE_SERVICE_ROLE_KEY: str = SUPABASE_SECRET_KEY
+
+    # Database backend: uses Supabase PostgreSQL when SUPABASE_URL + SUPABASE_SECRET_KEY are configured
     DATABASE_BACKEND: str = os.getenv(
         "DATABASE_BACKEND",
-        "supabase" if (SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY) else "sqlite",
+        "supabase" if (SUPABASE_URL and SUPABASE_SECRET_KEY) else "sqlite",
     ).lower()
     SQLITE_DB_PATH: Path = Path(os.getenv("SQLITE_DB_PATH", str(DATA_DIR / "trademind.db")))
 
-    # Authentication provider: uses Supabase Auth when configured, else local PBKDF2 + JWT
+    # Authentication provider: uses Supabase Auth when SUPABASE_URL + Publishable/Anon key are configured
     AUTH_PROVIDER: str = os.getenv(
         "AUTH_PROVIDER",
-        "supabase" if (SUPABASE_URL and SUPABASE_ANON_KEY) else "local",
+        "supabase" if (SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY) else "local",
     ).lower()
 
     # Future Broker API placeholders (disabled in paper trading mode; never exposed to frontend)

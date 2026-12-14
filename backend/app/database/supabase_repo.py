@@ -21,16 +21,34 @@ class SupabaseRepository(DatabaseRepository):
         service_key: Optional[str] = None,
     ) -> None:
         self.base_url = (supabase_url or settings.SUPABASE_URL).rstrip("/")
-        self.api_key = service_key or settings.SUPABASE_SERVICE_ROLE_KEY or settings.SUPABASE_ANON_KEY
+        self.api_key = (
+            service_key
+            or settings.SUPABASE_SECRET_KEY
+            or settings.SUPABASE_SERVICE_ROLE_KEY
+            or settings.SUPABASE_PUBLISHABLE_KEY
+        )
         self._revoked_cache: set[str] = set()
 
-    def _headers(self, prefer: str = "return=representation") -> dict[str, str]:
-        return {
+    @staticmethod
+    def _is_legacy_jwt(key: str) -> bool:
+        return key.count(".") == 2 and not key.startswith(("sb_secret_", "sb_publishable_"))
+
+    def _headers(
+        self,
+        prefer: str = "return=representation",
+        user_jwt: Optional[str] = None,
+    ) -> dict[str, str]:
+        headers = {
             "apikey": self.api_key,
-            "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
             "Prefer": prefer,
         }
+        # Only pass Authorization: Bearer for real JWTs (never for sb_secret_/sb_publishable_ keys)
+        if user_jwt:
+            headers["Authorization"] = f"Bearer {user_jwt}"
+        elif self._is_legacy_jwt(self.api_key):
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        return headers
 
     def _request(
         self,
@@ -102,7 +120,15 @@ class SupabaseRepository(DatabaseRepository):
         }
         if external_id:
             payload["id"] = external_id
-        rows = self._request("POST", "users", json_body=payload)
+            rows = self._request(
+                "POST",
+                "users",
+                params={"on_conflict": "id"},
+                json_body=payload,
+                prefer="resolution=merge-duplicates,return=representation",
+            )
+        else:
+            rows = self._request("POST", "users", json_body=payload)
         user = rows[0] if rows else payload
         uid = user["id"]
         for sym in ("RELIANCE.NS", "TCS.NS", "INFY.NS", "HDFCBANK.NS"):
@@ -199,9 +225,36 @@ class SupabaseRepository(DatabaseRepository):
 
     def revoke_token(self, token_hash: str, expires_at: str) -> None:
         self._revoked_cache.add(token_hash)
+        try:
+            self._request(
+                "POST",
+                "revoked_tokens",
+                params={"on_conflict": "token_hash"},
+                json_body={
+                    "token_hash": token_hash,
+                    "expires_at": expires_at,
+                    "revoked_at": self._now_iso(),
+                },
+                prefer="resolution=ignore-duplicates,return=representation",
+            )
+        except Exception:
+            pass
 
     def is_token_revoked(self, token_hash: str) -> bool:
-        return token_hash in self._revoked_cache
+        if token_hash in self._revoked_cache:
+            return True
+        try:
+            rows = self._request(
+                "GET",
+                "revoked_tokens",
+                params={"token_hash": f"eq.{token_hash}", "select": "token_hash", "limit": 1},
+            )
+            if rows:
+                self._revoked_cache.add(token_hash)
+                return True
+        except Exception:
+            pass
+        return False
 
     def get_holdings(self, user_id: UserId) -> list[dict[str, Any]]:
         return self._request(

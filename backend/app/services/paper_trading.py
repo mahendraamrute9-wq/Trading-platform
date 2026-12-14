@@ -151,18 +151,19 @@ def execute_paper_order(
     limit_price: Optional[float] = None,
     stop_loss_price: Optional[float] = None,
     take_profit_price: Optional[float] = None,
-    quote_lookup: Callable[[str], dict[str, Any]] = get_stock_info,
+    quote_lookup: Optional[Callable[[str], dict[str, Any]]] = None,
 ) -> dict[str, Any]:
     """Place a simulated paper trading order (MARKET, LIMIT, STOP_LOSS, or TAKE_PROFIT).
 
     Validates backend risk limits, tracks virtual funds, and never executes real orders.
     """
+    lookup = quote_lookup or get_stock_info
     norm_symbol = normalize_indian_symbol(symbol)
     user = repo.get_user_by_id(user_id)
     if not user:
         raise PaperTradingError("User account not found.")
 
-    quote = quote_lookup(norm_symbol)
+    quote = lookup(norm_symbol)
     latest_price = round(float(quote["latest_price"]), 2)
     if latest_price <= 0:
         raise PaperTradingError(f"Invalid latest price for {norm_symbol}.")
@@ -179,7 +180,7 @@ def execute_paper_order(
             limit_price=limit_price,
             stop_loss_price=stop_loss_price,
             take_profit_price=take_profit_price,
-            quote_lookup=quote_lookup,
+            quote_lookup=lookup,
         )
     except RiskCheckError as exc:
         raise PaperTradingError(str(exc)) from exc
@@ -324,8 +325,9 @@ def evaluate_pending_orders_and_triggers(
 def build_portfolio_summary(
     repo: DatabaseRepository,
     user_id: UserId,
-    quote_lookup: Callable[[str], dict[str, Any]] = get_stock_info,
+    quote_lookup: Optional[Callable[[str], dict[str, Any]]] = None,
 ) -> dict[str, Any]:
+    lookup = quote_lookup or get_stock_info
     user = repo.get_user_by_id(user_id)
     if not user:
         raise PaperTradingError("User account not found.")
@@ -351,7 +353,7 @@ def build_portfolio_summary(
         sym = h["symbol"]
         qty = int(h["quantity"])
         avg_price = float(h["average_price"])
-        quote = quote_lookup(sym)
+        quote = lookup(sym)
         latest_price = float(quote["latest_price"])
         prev_close = float(quote["previous_close"])
 

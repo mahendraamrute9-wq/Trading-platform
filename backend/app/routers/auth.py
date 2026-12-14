@@ -67,7 +67,7 @@ def register(payload: UserRegisterRequest) -> AuthResponse:
                 detail="An account with this email already exists. Please log in.",
             )
         supa_data = supabase_auth.sign_up(full_name, payload.email, payload.password)
-        supa_user = supa_data.get("user") or {}
+        supa_user = supa_data.get("user") or (supa_data if supa_data.get("id") else {})
         access_token = supa_data.get("access_token") or (supa_data.get("session") or {}).get("access_token") or ""
         ext_id = supa_user.get("id")
         user = repo.create_user(
