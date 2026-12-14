@@ -39,13 +39,22 @@ class Settings:
 
     # CORS origins for Vite dev server + optional comma-separated deployed frontend URLs
     CORS_ORIGINS: list[str] = [
-        origin.strip()
+        origin.strip().rstrip("/")
         for origin in os.getenv(
             "CORS_ORIGINS",
             "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000",
         ).split(",")
         if origin.strip()
     ]
+    FRONTEND_URL: str = os.getenv("FRONTEND_URL", "").strip().rstrip("/")
+    if FRONTEND_URL and FRONTEND_URL not in CORS_ORIGINS:
+        CORS_ORIGINS.append(FRONTEND_URL)
+
+    # Allow Vercel production and preview deployment origins by default
+    CORS_ORIGIN_REGEX: str = os.getenv(
+        "CORS_ORIGIN_REGEX",
+        r"^https://([a-zA-Z0-9-]+\.)*vercel\.app$",
+    )
 
 
 settings = Settings()

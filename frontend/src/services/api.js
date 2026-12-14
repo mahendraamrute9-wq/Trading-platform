@@ -1,4 +1,10 @@
-const API_BASE = '/api';
+const rawApiUrl = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
+
+export const API_BASE = rawApiUrl
+  ? rawApiUrl.endsWith('/api')
+    ? rawApiUrl
+    : `${rawApiUrl}/api`
+  : '/api';
 
 export class ApiError extends Error {
   constructor(message, status) {
@@ -23,10 +29,19 @@ async function request(path, options = {}) {
     headers.Authorization = `Bearer ${token}`;
   }
 
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...options,
-    headers,
-  });
+  const url = `${API_BASE}${path}`;
+  let res;
+  try {
+    res = await fetch(url, {
+      ...options,
+      headers,
+    });
+  } catch (err) {
+    throw new ApiError(
+      `Unable to reach backend server (${url}). Verify VITE_API_URL and backend CORS settings.`,
+      0
+    );
+  }
 
   const text = await res.text();
   let data = null;
@@ -37,12 +52,23 @@ async function request(path, options = {}) {
   }
 
   if (!res.ok) {
+    if (res.status === 404 && import.meta.env.PROD && !rawApiUrl) {
+      throw new ApiError(
+        'API request hit the frontend host (404). Set VITE_API_URL to your Render backend URL in Vercel and redeploy.',
+        404
+      );
+    }
+
     const detail =
       typeof data?.detail === 'string'
         ? data.detail
         : Array.isArray(data?.detail)
           ? data.detail.map((e) => e.msg).join(', ')
-          : `Request failed (${res.status})`;
+          : typeof data?.message === 'string'
+            ? data.message
+            : typeof data?.error?.message === 'string'
+              ? data.error.message
+              : `Request failed (${res.status})`;
     throw new ApiError(detail, res.status);
   }
 

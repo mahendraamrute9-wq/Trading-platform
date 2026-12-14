@@ -93,8 +93,19 @@ Recommended Render Web Service settings:
 - **Start Command**: `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
 - **Environment Variables**:
   - `PYTHON_VERSION=3.12.8` (optional if `Root Directory` is `backend`, recommended if deploying from repo root)
-  - `CORS_ORIGINS=https://your-frontend-url.onrender.com`
+  - `CORS_ORIGINS=https://your-custom-domain.com` (optional; `https://*.vercel.app` origins are already allowed by `CORS_ORIGIN_REGEX`)
   - `TRADEMIND_JWT_SECRET=<your-random-secret>`
+
+### 6. Deploying the Frontend on Vercel
+
+- **Root Directory**: `frontend`
+- **Framework Preset**: `Vite`
+- **Build Command**: `npm run build`
+- **Output Directory**: `dist`
+- **Environment Variables**:
+  - `VITE_API_URL=https://<your-render-service>.onrender.com` (required so `/api/auth/register`, `/api/auth/login`, and all API calls target Render instead of the Vercel origin)
+
+`frontend/vercel.json` includes an SPA fallback rewrite so refreshing client routes (`/auth`, `/dashboard`, `/stocks/:symbol`, etc.) loads `index.html` cleanly.
 
 ---
 

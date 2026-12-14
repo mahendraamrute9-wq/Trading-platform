@@ -133,3 +133,18 @@ def test_full_user_journey(client: TestClient) -> None:
     wl_del = client.delete("/api/watchlist/TCS.BO", headers=headers)
     assert wl_del.status_code == 200
     assert all(item["symbol"] != "TCS.BO" for item in wl_del.json())
+
+
+def test_vercel_cors_preflight(client: TestClient) -> None:
+    vercel_origin = "https://trading-platform-demo.vercel.app"
+    preflight = client.options(
+        "/api/auth/register",
+        headers={
+            "Origin": vercel_origin,
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type",
+        },
+    )
+    assert preflight.status_code == 200
+    assert preflight.headers.get("access-control-allow-origin") == vercel_origin
+    assert preflight.headers.get("access-control-allow-credentials") == "true"
