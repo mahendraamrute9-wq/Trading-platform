@@ -1,22 +1,24 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, Briefcase, RefreshCw, TrendingUp, Wallet } from 'lucide-react';
+import { ArrowRight, Briefcase, RefreshCw, ShieldCheck, TrendingUp, Wallet } from 'lucide-react';
 import { api } from '../services/api';
 import { formatINR, formatPct, pnlColorClass } from '../utils/format';
 import DisclaimerBanner from '../components/DisclaimerBanner';
 import DataSourceBadge from '../components/DataSourceBadge';
 import SignalBadge from '../components/SignalBadge';
 import { useAuth } from '../context/AuthContext';
+import { useLiveMarket } from '../context/LiveMarketContext';
 
 export default function DashboardPage() {
-  const { user } = useAuth();
+  const { user, refreshUser } = useAuth();
+  const { refreshTick, lastUpdateAt } = useLiveMarket();
   const [portfolio, setPortfolio] = useState(null);
   const [watchlist, setWatchlist] = useState([]);
   const [overview, setOverview] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  const loadDashboard = async () => {
+  const loadDashboard = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
@@ -28,16 +30,17 @@ export default function DashboardPage() {
       setPortfolio(pf);
       setWatchlist(wl);
       setOverview(ov);
+      await refreshUser();
     } catch (err) {
       setError(err.message || 'Failed to load dashboard data.');
     } finally {
       setLoading(false);
     }
-  };
+  }, [refreshUser]);
 
   useEffect(() => {
     loadDashboard();
-  }, []);
+  }, [loadDashboard, refreshTick]);
 
   return (
     <div className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6">
@@ -47,18 +50,25 @@ export default function DashboardPage() {
             Welcome back, {user?.full_name?.split(' ')[0] || 'Trader'}
           </h1>
           <p className="text-sm text-slate-400">
-            Virtual INR portfolio summary, Indian market overview, and AI watchlist signals
+            Auto-updating every 60 seconds • Virtual INR portfolio, Indian market overview, and AI watchlist signals
           </p>
         </div>
-        <button
-          type="button"
-          onClick={loadDashboard}
-          disabled={loading}
-          className="inline-flex items-center gap-2 rounded-lg border border-navy-700 bg-navy-900 px-3.5 py-2 text-xs font-medium text-slate-200 transition hover:bg-navy-800 disabled:opacity-50"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
-          <span>Refresh</span>
-        </button>
+        <div className="flex items-center gap-3">
+          {lastUpdateAt && (
+            <span className="font-num hidden text-xs text-slate-400 sm:inline">
+              Synced: {new Date(lastUpdateAt).toLocaleTimeString('en-IN')}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={loadDashboard}
+            disabled={loading}
+            className="inline-flex items-center gap-2 rounded-lg border border-navy-700 bg-navy-900 px-3.5 py-2 text-xs font-medium text-slate-200 transition hover:bg-navy-800 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+            <span>Refresh Now</span>
+          </button>
+        </div>
       </div>
 
       <DisclaimerBanner compact />
@@ -73,13 +83,18 @@ export default function DashboardPage() {
       <section aria-label="Virtual portfolio summary" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-xl border border-navy-700 bg-navy-900 p-5">
           <div className="flex items-center justify-between text-xs font-medium text-slate-400">
-            <span>Virtual Cash Balance</span>
+            <span>Total Virtual Balance</span>
             <Wallet className="h-4 w-4 text-sky-400" aria-hidden="true" />
           </div>
           <div className="font-num mt-2 text-2xl font-bold text-white">
             {portfolio ? formatINR(portfolio.virtual_balance) : '—'}
           </div>
-          <div className="mt-1 text-xs text-slate-400">Paper trading funds only</div>
+          <div className="mt-1 text-xs text-slate-400">
+            Available: <span className="font-num text-emerald-300">{portfolio ? formatINR(portfolio.available_funds) : '—'}</span>
+            {portfolio?.reserved_funds > 0 && (
+              <span> • Reserved: {formatINR(portfolio.reserved_funds)}</span>
+            )}
+          </div>
         </div>
 
         <div className="rounded-xl border border-navy-700 bg-navy-900 p-5">
@@ -90,33 +105,44 @@ export default function DashboardPage() {
           <div className="font-num mt-2 text-2xl font-bold text-white">
             {portfolio ? formatINR(portfolio.total_portfolio_value) : '—'}
           </div>
-          <div className={`font-num mt-1 text-xs font-medium ${pnlColorClass(portfolio?.total_return_pct)}`}>
-            {portfolio ? `${formatPct(portfolio.total_return_pct)} vs ₹1,00,000 start` : '—'}
+          <div className="mt-1 text-xs text-slate-400">
+            Invested: <span className="font-num text-slate-200">{portfolio ? formatINR(portfolio.invested_value) : '—'}</span> •{' '}
+            <span className={`font-num font-medium ${pnlColorClass(portfolio?.total_return_pct)}`}>
+              {portfolio ? formatPct(portfolio.total_return_pct) : '—'}
+            </span>
           </div>
         </div>
 
         <div className="rounded-xl border border-navy-700 bg-navy-900 p-5">
           <div className="flex items-center justify-between text-xs font-medium text-slate-400">
-            <span>Daily Simulated P&amp;L</span>
+            <span>Total Profit / Loss</span>
             <TrendingUp className="h-4 w-4 text-sky-400" aria-hidden="true" />
           </div>
-          <div
-            className={`font-num mt-2 text-2xl font-bold ${pnlColorClass(portfolio?.daily_simulated_pnl)}`}
-          >
-            {portfolio ? formatINR(portfolio.daily_simulated_pnl, { signed: true }) : '—'}
+          <div className={`font-num mt-2 text-2xl font-bold ${pnlColorClass(portfolio?.total_pnl)}`}>
+            {portfolio ? formatINR(portfolio.total_pnl, { signed: true }) : '—'}
           </div>
-          <div className="mt-1 text-xs text-slate-400">Based on latest available bar vs prev close</div>
+          <div className="mt-1 text-xs text-slate-400">
+            Daily: <span className={`font-num ${pnlColorClass(portfolio?.daily_simulated_pnl)}`}>
+              {portfolio ? formatINR(portfolio.daily_simulated_pnl, { signed: true }) : '—'}
+            </span>
+          </div>
         </div>
 
         <div className="rounded-xl border border-navy-700 bg-navy-900 p-5">
           <div className="flex items-center justify-between text-xs font-medium text-slate-400">
-            <span>Unrealised / Realised P&amp;L</span>
+            <span>Risk Exposure &amp; P&amp;L Split</span>
+            <ShieldCheck className="h-4 w-4 text-sky-400" aria-hidden="true" />
           </div>
-          <div className={`font-num mt-2 text-xl font-bold ${pnlColorClass(portfolio?.unrealised_pnl)}`}>
-            {portfolio ? formatINR(portfolio.unrealised_pnl, { signed: true }) : '—'}
+          <div className="font-num mt-2 text-xl font-bold text-white">
+            {portfolio ? `${portfolio.portfolio_exposure_pct.toFixed(1)}% Invested` : '—'}
           </div>
-          <div className={`font-num mt-1 text-xs ${pnlColorClass(portfolio?.realised_pnl)}`}>
-            Realised: {portfolio ? formatINR(portfolio.realised_pnl, { signed: true }) : '—'}
+          <div className="mt-1 text-xs text-slate-400">
+            Unrl: <span className={`font-num ${pnlColorClass(portfolio?.unrealised_pnl)}`}>
+              {portfolio ? formatINR(portfolio.unrealised_pnl, { signed: true }) : '—'}
+            </span>{' '}
+            • Real: <span className={`font-num ${pnlColorClass(portfolio?.realised_pnl)}`}>
+              {portfolio ? formatINR(portfolio.realised_pnl, { signed: true }) : '—'}
+            </span>
           </div>
         </div>
       </section>
@@ -154,7 +180,12 @@ export default function DashboardPage() {
                     </div>
                     <div className="truncate text-xs text-slate-400">{item.name}</div>
                     <div className="mt-1.5">
-                      <DataSourceBadge source={item.data_source} notice={item.data_notice} />
+                      <DataSourceBadge
+                        source={item.data_source}
+                        freshness={item.freshness_status}
+                        fetchedAt={item.fetched_at}
+                        notice={item.data_notice}
+                      />
                     </div>
                   </div>
                   <div className="ml-3 shrink-0 text-right">
@@ -196,6 +227,9 @@ export default function DashboardPage() {
                     <div className="font-num text-xs text-slate-300">
                       {formatINR(w.latest_price)}{' '}
                       <span className={pnlColorClass(w.change_percent)}>{formatPct(w.change_percent)}</span>
+                    </div>
+                    <div className="mt-1 text-[10px] text-slate-500">
+                      {w.freshness_status} • {w.last_bar_date}
                     </div>
                   </div>
                   <div className="flex flex-col items-end gap-1">

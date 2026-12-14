@@ -1,9 +1,10 @@
-"""Indian stock market data service (NSE/BSE via Yahoo Finance + SQLite cache + sample CSV fallback)."""
+"""Indian stock market data service (NSE/BSE via Yahoo Finance providers + SQLite cache + sample CSV fallback)."""
 
 from __future__ import annotations
 
 import json
 import logging
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -78,7 +79,6 @@ def normalize_indian_symbol(symbol: str) -> str:
         raise MarketDataError("Stock symbol cannot be empty.")
     if clean.startswith("^") or clean.endswith(".NS") or clean.endswith(".BO"):
         return clean
-    # Default plain Indian symbol to NSE (.NS)
     return f"{clean}.NS"
 
 
@@ -171,39 +171,59 @@ def _records_to_df(records: list[dict[str, Any]]) -> pd.DataFrame:
     return df.sort_values("date").reset_index(drop=True)
 
 
-def _fetch_yahoo_chart_fallback(symbol: str, range_str: str = "5y") -> tuple[pd.DataFrame, dict[str, Any]]:
-    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(symbol)}?range={range_str}&interval=1d"
-    resp = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=12)
-    if resp.status_code != 200:
-        return pd.DataFrame(), {}
-    data = resp.json()
-    result_list = data.get("chart", {}).get("result") or []
-    if not result_list:
-        return pd.DataFrame(), {}
-    res = result_list[0]
-    timestamps = res.get("timestamp") or []
-    quote_obj = (res.get("indicators", {}).get("quote") or [{}])[0]
-    adj_obj = (res.get("indicators", {}).get("adjclose") or [{}])[0]
-    if not timestamps or not quote_obj:
-        return pd.DataFrame(), {}
+def _fetch_yahoo_chart_fallback(
+    symbol: str, range_str: str = "5y"
+) -> tuple[pd.DataFrame, dict[str, Any], str]:
+    """Free Yahoo Finance v8 chart JSON provider across query1/query2 endpoints."""
+    hosts = ["query1.finance.yahoo.com", "query2.finance.yahoo.com"]
+    for idx, host in enumerate(hosts):
+        url = f"https://{host}/v8/finance/chart/{quote(symbol)}?range={range_str}&interval=1d"
+        try:
+            resp = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=12)
+            if resp.status_code == 429:
+                logger.warning("Rate limited (429) on %s for %s", host, symbol)
+                time.sleep(0.5 * (idx + 1))
+                continue
+            if resp.status_code != 200:
+                continue
+            data = resp.json()
+            result_list = data.get("chart", {}).get("result") or []
+            if not result_list:
+                continue
+            res = result_list[0]
+            timestamps = res.get("timestamp") or []
+            quote_obj = (res.get("indicators", {}).get("quote") or [{}])[0]
+            adj_obj = (res.get("indicators", {}).get("adjclose") or [{}])[0]
+            if not timestamps or not quote_obj:
+                continue
 
-    closes = adj_obj.get("adjclose") or quote_obj.get("close")
-    df = pd.DataFrame(
-        {
-            "date": pd.to_datetime(timestamps, unit="s", utc=True).strftime("%Y-%m-%d"),
-            "open": quote_obj.get("open"),
-            "high": quote_obj.get("high"),
-            "low": quote_obj.get("low"),
-            "close": closes,
-            "volume": quote_obj.get("volume"),
-        }
-    )
-    for col in ["open", "high", "low", "close", "volume"]:
-        df[col] = pd.to_numeric(df[col], errors="coerce")
-    df = df.dropna(subset=["open", "high", "low", "close"])
-    df["volume"] = df["volume"].fillna(0.0)
-    df = df[df["close"] > 0].drop_duplicates(subset=["date"]).sort_values("date").reset_index(drop=True)
-    return df, res.get("meta") or {}
+            closes = adj_obj.get("adjclose") or quote_obj.get("close")
+            df = pd.DataFrame(
+                {
+                    "date": pd.to_datetime(timestamps, unit="s", utc=True).strftime("%Y-%m-%d"),
+                    "open": quote_obj.get("open"),
+                    "high": quote_obj.get("high"),
+                    "low": quote_obj.get("low"),
+                    "close": closes,
+                    "volume": quote_obj.get("volume"),
+                }
+            )
+            for col in ["open", "high", "low", "close", "volume"]:
+                df[col] = pd.to_numeric(df[col], errors="coerce")
+            df = df.dropna(subset=["open", "high", "low", "close"])
+            df["volume"] = df["volume"].fillna(0.0)
+            df = df[df["close"] > 0].drop_duplicates(subset=["date"]).sort_values("date").reset_index(drop=True)
+            if not df.empty:
+                return df, (res.get("meta") or {}), f"Yahoo Chart API ({host})"
+        except Exception as exc:
+            logger.warning("Yahoo chart endpoint %s failed for %s: %s", host, symbol, exc)
+    return pd.DataFrame(), {}, ""
+
+
+def _classify_cache_freshness(age_seconds: float) -> str:
+    if age_seconds <= settings.STALE_CACHE_THRESHOLD_SECONDS:
+        return "CACHED"
+    return "STALE"
 
 
 def fetch_historical_ohlcv(
@@ -220,29 +240,33 @@ def fetch_historical_ohlcv(
     if cached and not force_refresh:
         try:
             fetched_dt = datetime.fromisoformat(cached["fetched_at"])
-            age_seconds = (now - fetched_dt).total_seconds()
+            age_seconds = max(0.0, (now - fetched_dt).total_seconds())
             if age_seconds <= settings.PRICE_CACHE_TTL_SECONDS:
                 records = json.loads(cached["payload_json"])
                 meta = json.loads(cached["meta_json"])
                 df = _records_to_df(records)
                 if not df.empty:
-                    mins = max(0, int(age_seconds // 60))
+                    secs = int(age_seconds)
+                    age_label = f"{secs}s ago" if secs < 60 else f"{secs // 60}m ago"
                     notice = (
-                        f"Cached Yahoo Finance data (fetched {mins}m ago; "
+                        f"Cached Yahoo Finance data (updated {age_label}; "
                         "subject to ~15 min NSE/BSE exchange delay)."
                     )
                     return df, meta, "sqlite_cache", notice, cached["fetched_at"]
         except Exception as exc:
             logger.warning("Cache parse warning for %s: %s", norm_symbol, exc)
 
-    # Attempt live delayed fetch from Yahoo Finance
+    # Primary Provider: yfinance; Secondary Free Provider: Yahoo Finance v8 Chart Mirror
     try:
         ticker = yf.Ticker(norm_symbol)
         raw_hist = ticker.history(period="5y", interval="1d", auto_adjust=True)
         df = _clean_yf_dataframe(raw_hist)
         chart_meta: dict[str, Any] = {}
+        provider_label = "Yahoo Finance (yfinance)"
         if df.empty or len(df) < 2:
-            df, chart_meta = _fetch_yahoo_chart_fallback(norm_symbol, "5y")
+            df, chart_meta, fallback_label = _fetch_yahoo_chart_fallback(norm_symbol, "5y")
+            if fallback_label:
+                provider_label = fallback_label
         if not df.empty and len(df) >= 2:
             info_dict: dict[str, Any] = dict(chart_meta)
             try:
@@ -262,6 +286,7 @@ def fetch_historical_ohlcv(
                     pass
 
             meta = infer_metadata(norm_symbol, info_dict)
+            meta["provider_name"] = provider_label
             fetched_at = now.isoformat()
             repo.save_cached_ohlcv(
                 norm_symbol,
@@ -269,10 +294,10 @@ def fetch_historical_ohlcv(
                 json.dumps(meta),
                 fetched_at,
             )
-            notice = "Delayed Yahoo Finance market data (~15 min exchange delay for NSE/BSE)."
+            notice = f"Delayed {provider_label} market data (~15 min exchange delay for NSE/BSE)."
             return df, meta, "yfinance_delayed", notice, fetched_at
     except Exception as exc:
-        logger.warning("yfinance fetch failed for %s: %s", norm_symbol, exc)
+        logger.warning("Market provider fetch failed for %s: %s", norm_symbol, exc)
 
     # Fallback 1: stale SQLite cache if available
     if cached:
@@ -282,8 +307,8 @@ def fetch_historical_ohlcv(
             df = _records_to_df(records)
             if not df.empty:
                 notice = (
-                    f"Cached historical snapshot from {cached['fetched_at'][:19]} UTC "
-                    "(Yahoo Finance temporarily unavailable)."
+                    f"Stale cached snapshot from {cached['fetched_at'][:19]} UTC "
+                    "(market provider temporarily unreachable)."
                 )
                 return df, meta, "sqlite_cache", notice, cached["fetched_at"]
         except Exception:
@@ -293,16 +318,29 @@ def fetch_historical_ohlcv(
     sample_df = _load_sample_csv(norm_symbol)
     if sample_df is not None and not sample_df.empty:
         meta = infer_metadata(norm_symbol)
+        meta["provider_name"] = "Offline Historical CSV"
         fetched_at = now.isoformat()
         notice = (
             "Offline historical sample dataset (CSV) — shown for testing or when "
-            "Yahoo Finance is unreachable. Not live prices."
+            "free market providers are unreachable. Not live prices."
         )
         return sample_df, meta, "sample_historical_csv", notice, fetched_at
 
     raise MarketDataError(
         f"No market data available for '{norm_symbol}'. Verify the NSE (.NS) or BSE (.BO) ticker symbol."
     )
+
+
+def compute_freshness_status(data_source: str, fetched_at: str) -> str:
+    if data_source == "yfinance_delayed":
+        return "DELAYED"
+    if data_source == "sample_historical_csv":
+        return "HISTORICAL"
+    try:
+        age = max(0.0, (datetime.now(timezone.utc) - datetime.fromisoformat(fetched_at)).total_seconds())
+        return _classify_cache_freshness(age)
+    except Exception:
+        return "CACHED"
 
 
 def get_stock_info(symbol: str, force_refresh: bool = False) -> dict[str, Any]:
@@ -317,6 +355,7 @@ def get_stock_info(symbol: str, force_refresh: bool = False) -> dict[str, Any]:
     change_pct = round((change / prev_close) * 100.0, 2) if prev_close > 0 else 0.0
 
     last_252 = df.tail(252)
+    freshness = compute_freshness_status(data_source, fetched_at)
     return {
         "symbol": meta["symbol"],
         "name": meta["name"],
@@ -335,6 +374,8 @@ def get_stock_info(symbol: str, force_refresh: bool = False) -> dict[str, Any]:
         "last_bar_date": str(latest["date"]),
         "fetched_at": fetched_at,
         "data_source": data_source,
+        "freshness_status": freshness,
+        "provider_name": meta.get("provider_name", "Yahoo Finance"),
         "data_notice": data_notice,
     }
 
@@ -370,6 +411,7 @@ def get_stock_history(symbol: str, period: str = "6mo") -> dict[str, Any]:
             }
         )
 
+    freshness = compute_freshness_status(data_source, fetched_at)
     return {
         "symbol": meta["symbol"],
         "name": meta["name"],
@@ -378,5 +420,7 @@ def get_stock_history(symbol: str, period: str = "6mo") -> dict[str, Any]:
         "bars": bars,
         "fetched_at": fetched_at,
         "data_source": data_source,
+        "freshness_status": freshness,
+        "provider_name": meta.get("provider_name", "Yahoo Finance"),
         "data_notice": data_notice,
     }

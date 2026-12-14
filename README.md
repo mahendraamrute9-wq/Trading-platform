@@ -95,6 +95,12 @@ Recommended Render Web Service settings:
   - `PYTHON_VERSION=3.12.8` (optional if `Root Directory` is `backend`, recommended if deploying from repo root)
   - `CORS_ORIGINS=https://your-custom-domain.com` (optional; `https://*.vercel.app` origins are already allowed by `CORS_ORIGIN_REGEX`)
   - `TRADEMIND_JWT_SECRET=<your-random-secret>`
+  - `MARKET_REFRESH_INTERVAL_SECONDS=60` (automatic 60s background refresh interval)
+  - `PRICE_CACHE_TTL_SECONDS=60` & `STALE_CACHE_THRESHOLD_SECONDS=300`
+  - `MAX_ORDER_VALUE_INR=50000` & `MAX_POSITION_EXPOSURE_PCT=50` & `MAX_OPEN_POSITIONS=15`
+  - `ENABLE_BACKGROUND_SCHEDULER=true`
+  - Future Supabase (optional): `DATABASE_BACKEND=supabase`, `SUPABASE_URL`, `SUPABASE_KEY` (see `backend/app/database/supabase_schema.sql` for RLS policies)
+  - Future Broker Placeholders (kept server-side, live trading disabled): `ZERODHA_API_KEY`, `UPSTOX_CLIENT_ID`, `ANGELONE_API_KEY`
 
 ### 6. Deploying the Frontend on Vercel
 

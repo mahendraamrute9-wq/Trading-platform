@@ -6,13 +6,16 @@ import {
   Bookmark,
   Briefcase,
   LayoutDashboard,
+  Lock,
   LogOut,
   Menu,
+  Radio,
   Search,
   Sparkles,
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useLiveMarket } from '../context/LiveMarketContext';
 import { formatINR } from '../utils/format';
 
 const AUTH_NAV_ITEMS = [
@@ -25,6 +28,7 @@ const AUTH_NAV_ITEMS = [
 
 export default function Navbar() {
   const { user, logout } = useAuth();
+  const { streamStatus, lastUpdateAt } = useLiveMarket();
   const location = useLocation();
   const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -38,8 +42,52 @@ export default function Navbar() {
     navigate('/');
   };
 
+  const formattedLastUpdate = lastUpdateAt
+    ? new Date(lastUpdateAt).toLocaleTimeString('en-IN', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      })
+    : 'Syncing...';
+
   return (
     <header className="sticky top-0 z-40 border-b border-navy-700/80 bg-navy-900/95 backdrop-blur">
+      {/* Trading Mode & Auto-Refresh Status Strip */}
+      <div className="border-b border-navy-800/90 bg-navy-950/90 px-4 py-1.5 text-[11px] sm:px-6">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 font-semibold text-emerald-300">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+              PAPER TRADING – ACTIVE
+            </span>
+            <span className="inline-flex items-center gap-1 rounded-full border border-slate-600/50 bg-navy-800 px-2.5 py-0.5 font-medium text-slate-300">
+              <Lock className="h-3 w-3 text-amber-400" aria-hidden="true" />
+              LIVE TRADING – COMING SOON
+            </span>
+          </div>
+
+          <div className="flex items-center gap-3 text-slate-400" aria-live="polite">
+            <span className="inline-flex items-center gap-1.5">
+              <Radio
+                className={`h-3.5 w-3.5 ${
+                  streamStatus === 'live' ? 'text-emerald-400' : 'text-amber-400'
+                }`}
+                aria-hidden="true"
+              />
+              <span>
+                {streamStatus === 'live'
+                  ? '60s Auto-Refresh Active'
+                  : streamStatus === 'reconnecting'
+                    ? 'Reconnecting stream...'
+                    : 'Connecting stream...'}
+              </span>
+            </span>
+            <span className="hidden sm:inline">•</span>
+            <span className="font-num hidden sm:inline">Last Update: {formattedLastUpdate}</span>
+          </div>
+        </div>
+      </div>
+
       <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-3 sm:px-6">
         <Link
           to={user ? '/dashboard' : '/'}

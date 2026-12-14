@@ -34,9 +34,9 @@ class DatabaseRepository(ABC):
 
     @abstractmethod
     def reset_user_paper_account(self, user_id: int, initial_balance: float) -> None:
-        """Reset virtual balance, holdings, and transactions for a user."""
+        """Reset virtual balance, holdings, orders, and transactions for a user."""
 
-    # --- Holdings & Transactions ---
+    # --- Holdings ---
     @abstractmethod
     def get_holdings(self, user_id: int) -> list[dict[str, Any]]:
         """Return all open paper holdings for a user."""
@@ -47,10 +47,64 @@ class DatabaseRepository(ABC):
 
     @abstractmethod
     def upsert_holding(
-        self, user_id: int, symbol: str, quantity: int, average_price: float
+        self,
+        user_id: int,
+        symbol: str,
+        quantity: int,
+        average_price: float,
+        stop_loss_price: Optional[float] = None,
+        take_profit_price: Optional[float] = None,
     ) -> None:
         """Create, update, or delete (when qty <= 0) a paper holding."""
 
+    @abstractmethod
+    def get_holdings_with_triggers(self, symbol: Optional[str] = None) -> list[dict[str, Any]]:
+        """Return holdings with stop-loss or take-profit price levels set."""
+
+    # --- Orders ---
+    @abstractmethod
+    def create_order(
+        self,
+        user_id: int,
+        symbol: str,
+        side: str,
+        order_type: str,
+        quantity: int,
+        limit_price: Optional[float],
+        stop_loss_price: Optional[float],
+        take_profit_price: Optional[float],
+        executed_price: Optional[float],
+        status: str,
+        data_source: str,
+        rejection_reason: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Insert a paper order record."""
+
+    @abstractmethod
+    def get_orders(
+        self, user_id: int, status: Optional[str] = None, limit: int = 100
+    ) -> list[dict[str, Any]]:
+        """List orders for a user newest first."""
+
+    @abstractmethod
+    def get_order_by_id(self, order_id: int) -> Optional[dict[str, Any]]:
+        """Fetch single order by ID."""
+
+    @abstractmethod
+    def get_pending_orders(self, symbol: Optional[str] = None) -> list[dict[str, Any]]:
+        """Return all PENDING orders across users (optionally filtered by symbol)."""
+
+    @abstractmethod
+    def update_order_status(
+        self,
+        order_id: int,
+        status: str,
+        executed_price: Optional[float] = None,
+        rejection_reason: Optional[str] = None,
+    ) -> Optional[dict[str, Any]]:
+        """Update order status and fill metadata."""
+
+    # --- Transactions ---
     @abstractmethod
     def add_transaction(
         self,
@@ -62,6 +116,7 @@ class DatabaseRepository(ABC):
         total_value: float,
         realised_pnl: float,
         data_source: str,
+        order_id: Optional[int] = None,
     ) -> dict[str, Any]:
         """Record a simulated trade transaction."""
 
@@ -82,7 +137,11 @@ class DatabaseRepository(ABC):
     def remove_from_watchlist(self, user_id: int, symbol: str) -> None:
         """Remove symbol from watchlist."""
 
-    # --- Market Data Cache ---
+    @abstractmethod
+    def get_tracked_symbols(self) -> list[str]:
+        """Return distinct symbols from all user watchlists, holdings, and pending orders."""
+
+    # --- Market Data Cache & AI Predictions ---
     @abstractmethod
     def get_cached_ohlcv(self, symbol: str) -> Optional[dict[str, Any]]:
         """Retrieve cached OHLCV JSON payload and timestamp for symbol."""
@@ -92,3 +151,15 @@ class DatabaseRepository(ABC):
         self, symbol: str, payload_json: str, meta_json: str, fetched_at: str
     ) -> None:
         """Store OHLCV JSON payload in local cache."""
+
+    @abstractmethod
+    def save_ai_prediction(self, prediction: dict[str, Any]) -> dict[str, Any]:
+        """Persist an AI prediction snapshot."""
+
+    @abstractmethod
+    def get_latest_ai_prediction(self, symbol: str) -> Optional[dict[str, Any]]:
+        """Retrieve the latest stored AI prediction snapshot for a symbol."""
+
+    @abstractmethod
+    def get_ai_prediction_history(self, symbol: str, limit: int = 20) -> list[dict[str, Any]]:
+        """Retrieve recent AI prediction snapshots for a symbol."""

@@ -15,6 +15,7 @@ import DataSourceBadge from '../components/DataSourceBadge';
 import DisclaimerBanner from '../components/DisclaimerBanner';
 import SignalBadge from '../components/SignalBadge';
 import { useAuth } from '../context/AuthContext';
+import { useLiveMarket } from '../context/LiveMarketContext';
 
 const PERIODS = [
   { id: '1mo', label: '1M' },
@@ -29,6 +30,7 @@ export default function StockDetailPage() {
   const { symbol: rawSymbol } = useParams();
   const symbol = decodeURIComponent(rawSymbol || 'RELIANCE.NS');
   const { user, refreshUser } = useAuth();
+  const { refreshTick } = useLiveMarket();
 
   const [info, setInfo] = useState(null);
   const [history, setHistory] = useState(null);
@@ -44,7 +46,11 @@ export default function StockDetailPage() {
 
   const [inWatchlist, setInWatchlist] = useState(false);
   const [side, setSide] = useState('BUY');
+  const [orderType, setOrderType] = useState('MARKET');
   const [qty, setQty] = useState(1);
+  const [limitPrice, setLimitPrice] = useState('');
+  const [stopLossPrice, setStopLossPrice] = useState('');
+  const [takeProfitPrice, setTakeProfitPrice] = useState('');
   const [orderMsg, setOrderMsg] = useState('');
   const [orderErr, setOrderErr] = useState('');
   const [ordering, setOrdering] = useState(false);
@@ -73,7 +79,7 @@ export default function StockDetailPage() {
 
   useEffect(() => {
     loadStock(false);
-  }, [loadStock]);
+  }, [loadStock, refreshTick]);
 
   useEffect(() => {
     if (!user) return;
@@ -105,11 +111,17 @@ export default function StockDetailPage() {
     setOrderErr('');
     setOrdering(true);
     try {
-      const res = await api.placeOrder({
+      const payload = {
         symbol: info?.symbol || symbol,
         side,
+        order_type: orderType,
         quantity: Number(qty),
-      });
+      };
+      if (orderType === 'LIMIT' && limitPrice) payload.limit_price = Number(limitPrice);
+      if (side === 'BUY' && stopLossPrice) payload.stop_loss_price = Number(stopLossPrice);
+      if (side === 'BUY' && takeProfitPrice) payload.take_profit_price = Number(takeProfitPrice);
+
+      const res = await api.placeOrder(payload);
       setOrderMsg(res.message);
       await refreshUser();
     } catch (err) {
@@ -146,6 +158,8 @@ export default function StockDetailPage() {
 
   const bars = history?.bars || [];
   const latestBar = bars[bars.length - 1];
+  const effectivePrice =
+    orderType === 'LIMIT' && Number(limitPrice) > 0 ? Number(limitPrice) : info.latest_price;
 
   return (
     <div className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6">
@@ -160,7 +174,12 @@ export default function StockDetailPage() {
             <span className="rounded-md bg-navy-800 px-2 py-0.5 text-xs text-slate-300">
               {info.sector}
             </span>
-            <DataSourceBadge source={info.data_source} notice={info.data_notice} />
+            <DataSourceBadge
+              source={info.data_source}
+              freshness={info.freshness_status}
+              fetchedAt={info.fetched_at}
+              notice={info.data_notice}
+            />
           </div>
           <p className="mt-1 text-sm text-slate-300">{info.name}</p>
           <p className="mt-1 text-xs text-slate-400">
@@ -222,7 +241,10 @@ export default function StockDetailPage() {
           { label: 'Prev Close', value: formatINR(info.previous_close) },
           { label: 'Bar High', value: formatINR(info.day_high) },
           { label: 'Bar Low', value: formatINR(info.day_low) },
-          { label: '52W High / Low', value: `${formatINR(info.high_52w, { decimals: 0 })} / ${formatINR(info.low_52w, { decimals: 0 })}` },
+          {
+            label: '52W High / Low',
+            value: `${formatINR(info.high_52w, { decimals: 0 })} / ${formatINR(info.low_52w, { decimals: 0 })}`,
+          },
           { label: 'Volume', value: formatVolume(info.volume) },
         ].map((stat) => (
           <div key={stat.label} className="rounded-xl border border-navy-700 bg-navy-900 px-4 py-3">
@@ -363,14 +385,8 @@ export default function StockDetailPage() {
                     <span className="text-rose-400">P(Down): {prediction.prob_down.toFixed(1)}%</span>
                   </div>
                   <div className="flex h-2 overflow-hidden rounded-full bg-navy-800">
-                    <div
-                      className="bg-emerald-500"
-                      style={{ width: `${prediction.prob_up}%` }}
-                    />
-                    <div
-                      className="bg-rose-500"
-                      style={{ width: `${prediction.prob_down}%` }}
-                    />
+                    <div className="bg-emerald-500" style={{ width: `${prediction.prob_up}%` }} />
+                    <div className="bg-rose-500" style={{ width: `${prediction.prob_down}%` }} />
                   </div>
                 </div>
 
@@ -416,8 +432,8 @@ export default function StockDetailPage() {
                   <div className="flex items-start gap-1.5">
                     <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden="true" />
                     <span>
-                      {prediction.disclaimer} Trained on {prediction.training_samples} historical samples
-                      with zero look-ahead bias.
+                      {prediction.disclaimer} Source: {prediction.data_source} ({prediction.freshness_status}) •
+                      Bar {prediction.as_of_date}.
                     </span>
                   </div>
                 </div>
@@ -440,7 +456,7 @@ export default function StockDetailPage() {
           <section className="rounded-xl border border-navy-700 bg-navy-900 p-5">
             <h2 className="text-base font-semibold text-white">Paper Trade Ticket (Virtual ₹)</h2>
             <p className="mt-0.5 text-xs text-slate-400">
-              Simulated order at latest available close ({formatINR(info.latest_price)}).
+              Latest available close: {formatINR(info.latest_price)} • Virtual money only.
             </p>
 
             {!user ? (
@@ -476,26 +492,96 @@ export default function StockDetailPage() {
                   ))}
                 </div>
 
-                <div>
-                  <label htmlFor="quick-qty" className="mb-1 block text-xs font-medium text-slate-300">
-                    Quantity (Shares)
-                  </label>
-                  <input
-                    id="quick-qty"
-                    type="number"
-                    min={1}
-                    max={100000}
-                    required
-                    value={qty}
-                    onChange={(e) => setQty(Math.max(1, Number(e.target.value) || 1))}
-                    className="tm-input font-num py-2 text-sm"
-                  />
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label htmlFor="quick-order-type" className="mb-1 block text-xs font-medium text-slate-300">
+                      Order Type
+                    </label>
+                    <select
+                      id="quick-order-type"
+                      value={orderType}
+                      onChange={(e) => setOrderType(e.target.value)}
+                      className="tm-input py-2 text-xs"
+                    >
+                      <option value="MARKET">MARKET</option>
+                      <option value="LIMIT">LIMIT</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="quick-qty" className="mb-1 block text-xs font-medium text-slate-300">
+                      Quantity
+                    </label>
+                    <input
+                      id="quick-qty"
+                      type="number"
+                      min={1}
+                      max={10000}
+                      required
+                      value={qty}
+                      onChange={(e) => setQty(Math.max(1, Number(e.target.value) || 1))}
+                      className="tm-input font-num py-2 text-xs"
+                    />
+                  </div>
                 </div>
+
+                {orderType === 'LIMIT' && (
+                  <div>
+                    <label htmlFor="quick-limit" className="mb-1 block text-xs font-medium text-slate-300">
+                      Limit Price (₹)
+                    </label>
+                    <input
+                      id="quick-limit"
+                      type="number"
+                      step="0.05"
+                      min="1"
+                      required
+                      value={limitPrice}
+                      onChange={(e) => setLimitPrice(e.target.value)}
+                      placeholder={String(info.latest_price)}
+                      className="tm-input font-num py-2 text-xs"
+                    />
+                  </div>
+                )}
+
+                {side === 'BUY' && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label htmlFor="quick-sl" className="mb-1 block text-[11px] text-slate-400">
+                        Stop-Loss (opt.)
+                      </label>
+                      <input
+                        id="quick-sl"
+                        type="number"
+                        step="0.05"
+                        min="1"
+                        value={stopLossPrice}
+                        onChange={(e) => setStopLossPrice(e.target.value)}
+                        placeholder="e.g. -5%"
+                        className="tm-input font-num py-1.5 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="quick-tp" className="mb-1 block text-[11px] text-slate-400">
+                        Take-Profit (opt.)
+                      </label>
+                      <input
+                        id="quick-tp"
+                        type="number"
+                        step="0.05"
+                        min="1"
+                        value={takeProfitPrice}
+                        onChange={(e) => setTakeProfitPrice(e.target.value)}
+                        placeholder="e.g. +8%"
+                        className="tm-input font-num py-1.5 text-xs"
+                      />
+                    </div>
+                  </div>
+                )}
 
                 <div className="flex items-center justify-between text-xs text-slate-300">
                   <span>Estimated Value</span>
                   <span className="font-num font-semibold text-white">
-                    {formatINR(info.latest_price * qty)}
+                    {formatINR(effectivePrice * qty)}
                   </span>
                 </div>
 
@@ -519,7 +605,7 @@ export default function StockDetailPage() {
                       : 'bg-rose-400 hover:bg-rose-300'
                   }`}
                 >
-                  {ordering ? 'Executing...' : `Submit Virtual ${side} Order`}
+                  {ordering ? 'Processing...' : `Submit Virtual ${orderType} ${side}`}
                 </button>
               </form>
             )}

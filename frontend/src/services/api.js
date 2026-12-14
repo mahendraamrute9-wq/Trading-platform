@@ -108,7 +108,15 @@ export const api = {
   getPortfolio: () => request('/trading/portfolio'),
   placeOrder: (payload) =>
     request('/trading/order', { method: 'POST', body: JSON.stringify(payload) }),
+  getOrders: (status = '') =>
+    request(`/trading/orders${status ? `?status=${encodeURIComponent(status)}` : ''}`),
+  cancelOrder: (orderId) =>
+    request(`/trading/orders/${orderId}/cancel`, { method: 'POST' }),
   resetPaperAccount: () => request('/trading/reset', { method: 'POST' }),
+
+  // System & Stream
+  getSystemStatus: () => request('/system/status'),
+  getMarketStreamUrl: () => `${API_BASE}/stream/market`,
 
   // Watchlist
   getWatchlist: () => request('/watchlist'),

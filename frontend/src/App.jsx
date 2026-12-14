@@ -1,6 +1,7 @@
 import React from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { LiveMarketProvider } from './context/LiveMarketContext';
 import Navbar from './components/Navbar';
 import LandingPage from './pages/LandingPage';
 import AuthPage from './pages/AuthPage';
@@ -29,49 +30,51 @@ function ProtectedRoute({ children }) {
 export default function App() {
   return (
     <AuthProvider>
-      <BrowserRouter>
-        <div className="flex min-h-screen flex-col bg-navy-950 text-slate-100">
-          <Navbar />
-          <main className="flex-1">
-            <Routes>
-              <Route path="/" element={<LandingPage />} />
-              <Route path="/auth" element={<AuthPage />} />
-              <Route path="/stocks" element={<StockSearchPage />} />
-              <Route path="/stocks/:symbol" element={<StockDetailPage />} />
-              <Route path="/performance" element={<AIPerformancePage />} />
+      <LiveMarketProvider>
+        <BrowserRouter>
+          <div className="flex min-h-screen flex-col bg-navy-950 text-slate-100">
+            <Navbar />
+            <main className="flex-1">
+              <Routes>
+                <Route path="/" element={<LandingPage />} />
+                <Route path="/auth" element={<AuthPage />} />
+                <Route path="/stocks" element={<StockSearchPage />} />
+                <Route path="/stocks/:symbol" element={<StockDetailPage />} />
+                <Route path="/performance" element={<AIPerformancePage />} />
 
-              <Route
-                path="/dashboard"
-                element={
-                  <ProtectedRoute>
-                    <DashboardPage />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="/trade"
-                element={
-                  <ProtectedRoute>
-                    <PaperTradingPage />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="/watchlist"
-                element={
-                  <ProtectedRoute>
-                    <WatchlistPage />
-                  </ProtectedRoute>
-                }
-              />
-              <Route path="*" element={<Navigate to="/" replace />} />
-            </Routes>
-          </main>
-          <footer className="border-t border-navy-800 bg-navy-900/60 py-4 text-center text-xs text-slate-400">
-            TradeMind AI • Free Educational NSE/BSE Analysis &amp; Paper Trading Platform • Experimental AI Estimates Only
-          </footer>
-        </div>
-      </BrowserRouter>
+                <Route
+                  path="/dashboard"
+                  element={
+                    <ProtectedRoute>
+                      <DashboardPage />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/trade"
+                  element={
+                    <ProtectedRoute>
+                      <PaperTradingPage />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/watchlist"
+                  element={
+                    <ProtectedRoute>
+                      <WatchlistPage />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route path="*" element={<Navigate to="/" replace />} />
+              </Routes>
+            </main>
+            <footer className="border-t border-navy-800 bg-navy-900/60 py-4 text-center text-xs text-slate-400">
+              TradeMind AI • PAPER TRADING – ACTIVE (Virtual ₹ INR Only) • LIVE TRADING – COMING SOON • Experimental AI Estimates Only
+            </footer>
+          </div>
+        </BrowserRouter>
+      </LiveMarketProvider>
     </AuthProvider>
   );
 }

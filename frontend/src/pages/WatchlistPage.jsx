@@ -7,8 +7,10 @@ import DataSourceBadge from '../components/DataSourceBadge';
 import DisclaimerBanner from '../components/DisclaimerBanner';
 import ResponsiveTable from '../components/ResponsiveTable';
 import SignalBadge from '../components/SignalBadge';
+import { useLiveMarket } from '../context/LiveMarketContext';
 
 export default function WatchlistPage() {
+  const { refreshTick } = useLiveMarket();
   const [items, setItems] = useState([]);
   const [symbolInput, setSymbolInput] = useState('');
   const [loading, setLoading] = useState(true);
@@ -29,7 +31,7 @@ export default function WatchlistPage() {
 
   useEffect(() => {
     loadWatchlist();
-  }, [loadWatchlist]);
+  }, [loadWatchlist, refreshTick]);
 
   const handleAdd = async (e) => {
     e.preventDefault();
@@ -106,8 +108,15 @@ export default function WatchlistPage() {
     },
     {
       key: 'data_source',
-      label: 'Data Source',
-      render: (w) => <DataSourceBadge source={w.data_source} notice={w.data_notice} />,
+      label: 'Data Source & Freshness',
+      render: (w) => (
+        <DataSourceBadge
+          source={w.data_source}
+          freshness={w.freshness_status}
+          fetchedAt={w.fetched_at}
+          notice={w.data_notice}
+        />
+      ),
     },
     {
       key: 'actions',
@@ -139,7 +148,7 @@ export default function WatchlistPage() {
       <div>
         <h1 className="text-2xl font-bold text-white">Indian Stock Watchlist</h1>
         <p className="text-sm text-slate-400">
-          Track NSE (.NS) and BSE (.BO) equities with latest available prices and experimental AI signals.
+          Auto-refreshing NSE (.NS) and BSE (.BO) equities with latest available prices and experimental AI signals.
         </p>
       </div>
 
@@ -176,7 +185,7 @@ export default function WatchlistPage() {
         </div>
       )}
 
-      {loading ? (
+      {loading && items.length === 0 ? (
         <div className="py-12 text-center text-sm text-slate-400">Loading watchlist &amp; AI signals...</div>
       ) : (
         <ResponsiveTable

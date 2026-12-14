@@ -5,13 +5,14 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Query
 
 from app.config import settings
+from app.database import repo
 from app.models.schemas import AIPerformanceResponse, PredictionResponse
 from app.services.ai_engine import (
     InsufficientDataError,
     evaluate_and_backtest,
     predict_stock,
 )
-from app.services.market_data import MarketDataError
+from app.services.market_data import MarketDataError, normalize_indian_symbol
 
 router = APIRouter(prefix="/api/ai", tags=["ai"])
 
@@ -30,6 +31,18 @@ def predict(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except InsufficientDataError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/history/{symbol}")
+def prediction_history(
+    symbol: str,
+    limit: int = Query(default=20, ge=1, le=100),
+):
+    try:
+        norm = normalize_indian_symbol(symbol)
+    except MarketDataError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return repo.get_ai_prediction_history(norm, limit=limit)
 
 
 @router.get("/performance/{symbol}", response_model=AIPerformanceResponse)
@@ -53,3 +66,15 @@ def performance(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except InsufficientDataError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/history/{symbol}")
+def prediction_history(
+    symbol: str,
+    limit: int = Query(default=20, ge=1, le=100),
+):
+    try:
+        norm = normalize_indian_symbol(symbol)
+    except MarketDataError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return repo.get_ai_prediction_history(norm, limit=limit)

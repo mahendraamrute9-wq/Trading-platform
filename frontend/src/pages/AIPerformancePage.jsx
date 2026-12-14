@@ -106,7 +106,13 @@ export default function AIPerformancePage() {
           </p>
         </div>
 
-        {data && <DataSourceBadge source={data.data_source} notice={data.data_notice} />}
+        {data && (
+          <DataSourceBadge
+            source={data.data_source}
+            freshness={data.freshness_status}
+            notice={data.data_notice}
+          />
+        )}
       </div>
 
       <DisclaimerBanner compact />

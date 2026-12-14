@@ -148,3 +148,45 @@ def test_vercel_cors_preflight(client: TestClient) -> None:
     assert preflight.status_code == 200
     assert preflight.headers.get("access-control-allow-origin") == vercel_origin
     assert preflight.headers.get("access-control-allow-credentials") == "true"
+
+
+def test_system_status_and_order_lifecycle(client: TestClient) -> None:
+    sys_res = client.get("/api/system/status")
+    assert sys_res.status_code == 200
+    body = sys_res.json()
+    assert body["trading_mode"] == "PAPER"
+    assert body["live_trading_enabled"] is False
+    assert body["paper_trading_badge"] == "PAPER TRADING – ACTIVE"
+    assert body["live_trading_badge"] == "LIVE TRADING – COMING SOON"
+    assert any(b["broker_id"] == "zerodha_kite" and b["status"] == "COMING_SOON" for b in body["brokers"])
+
+    reg = client.post(
+        "/api/auth/register",
+        json={"full_name": "Ananya Iyer", "email": "ananya@example.com", "password": "Password123"},
+    )
+    assert reg.status_code == 201
+    headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+
+    # Place a pending LIMIT BUY order well below market price, list it, then cancel it
+    limit_res = client.post(
+        "/api/trading/order",
+        headers=headers,
+        json={
+            "symbol": "RELIANCE.NS",
+            "side": "BUY",
+            "order_type": "LIMIT",
+            "quantity": 2,
+            "limit_price": 500.0,
+        },
+    )
+    assert limit_res.status_code == 200
+    order_id = limit_res.json()["order"]["id"]
+    assert limit_res.json()["order"]["status"] == "PENDING"
+
+    orders_list = client.get("/api/trading/orders?status=PENDING", headers=headers)
+    assert orders_list.status_code == 200
+    assert len(orders_list.json()) == 1
+
+    cancel_res = client.post(f"/api/trading/orders/{order_id}/cancel", headers=headers)
+    assert cancel_res.status_code == 200
+    assert cancel_res.json()["order"]["status"] == "CANCELLED"

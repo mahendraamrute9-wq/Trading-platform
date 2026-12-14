@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 import numpy as np
@@ -10,6 +11,7 @@ from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_score, roc_auc_score
 
 from app.config import settings
+from app.database import repo
 from app.services.indicators import FEATURE_COLUMNS, FEATURE_LABELS, compute_indicators
 from app.services import market_data
 
@@ -135,6 +137,7 @@ def generate_prediction_from_df(
     data_source: str,
     data_notice: str,
     horizon_days: int = settings.DEFAULT_PREDICTION_HORIZON_DAYS,
+    freshness_status: str = "DELAYED",
 ) -> dict[str, Any]:
     if len(df) < 100:
         raise InsufficientDataError(
@@ -220,6 +223,7 @@ def generate_prediction_from_df(
         "horizon_days": horizon_days,
         "latest_close": round(float(latest_row["close"]), 2),
         "as_of_date": str(latest_row["date"]),
+        "generated_at": datetime.now(timezone.utc).isoformat(),
         "indicators": indicators_summary,
         "reasons": reasons,
         "top_features": top_features,
@@ -228,21 +232,32 @@ def generate_prediction_from_df(
         "lookahead_bias_free": True,
         "disclaimer": EXPERIMENTAL_DISCLAIMER,
         "data_source": data_source,
+        "freshness_status": freshness_status,
         "data_notice": data_notice,
     }
 
 
 def predict_stock(
-    symbol: str, horizon_days: int = settings.DEFAULT_PREDICTION_HORIZON_DAYS
+    symbol: str,
+    horizon_days: int = settings.DEFAULT_PREDICTION_HORIZON_DAYS,
+    persist: bool = True,
 ) -> dict[str, Any]:
-    df, meta, data_source, data_notice, _ = market_data.fetch_historical_ohlcv(symbol)
-    return generate_prediction_from_df(
+    df, meta, data_source, data_notice, fetched_at = market_data.fetch_historical_ohlcv(symbol)
+    freshness = market_data.compute_freshness_status(data_source, fetched_at)
+    pred = generate_prediction_from_df(
         df=df,
         meta=meta,
         data_source=data_source,
         data_notice=data_notice,
         horizon_days=horizon_days,
+        freshness_status=freshness,
     )
+    if persist:
+        try:
+            repo.save_ai_prediction(pred)
+        except Exception:
+            pass
+    return pred
 
 
 def evaluate_and_backtest_from_df(
@@ -252,6 +267,7 @@ def evaluate_and_backtest_from_df(
     data_notice: str,
     horizon_days: int = settings.DEFAULT_PREDICTION_HORIZON_DAYS,
     transaction_cost_bps: float = settings.DEFAULT_BACKTEST_TX_COST_BPS,
+    freshness_status: str = "DELAYED",
 ) -> dict[str, Any]:
     """Walk-forward out-of-sample evaluation and backtest with explicit transaction costs.
 
@@ -486,6 +502,7 @@ def evaluate_and_backtest_from_df(
         "equity_curve": equity_curve,
         "disclaimer": EXPERIMENTAL_DISCLAIMER,
         "data_source": data_source,
+        "freshness_status": freshness_status,
         "data_notice": data_notice,
     }
 
@@ -495,7 +512,8 @@ def evaluate_and_backtest(
     horizon_days: int = settings.DEFAULT_PREDICTION_HORIZON_DAYS,
     transaction_cost_bps: float = settings.DEFAULT_BACKTEST_TX_COST_BPS,
 ) -> dict[str, Any]:
-    df, meta, data_source, data_notice, _ = market_data.fetch_historical_ohlcv(symbol)
+    df, meta, data_source, data_notice, fetched_at = market_data.fetch_historical_ohlcv(symbol)
+    freshness = market_data.compute_freshness_status(data_source, fetched_at)
     return evaluate_and_backtest_from_df(
         df=df,
         meta=meta,
@@ -503,4 +521,5 @@ def evaluate_and_backtest(
         data_notice=data_notice,
         horizon_days=horizon_days,
         transaction_cost_bps=transaction_cost_bps,
+        freshness_status=freshness,
     )

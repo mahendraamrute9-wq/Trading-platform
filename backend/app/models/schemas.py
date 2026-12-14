@@ -48,6 +48,7 @@ class AuthResponse(BaseModel):
 
 # --- Market Data ---
 DataSourceType = Literal["yfinance_delayed", "sqlite_cache", "sample_historical_csv"]
+FreshnessStatusType = Literal["DELAYED", "CACHED", "STALE", "HISTORICAL"]
 
 
 class OHLCVBar(BaseModel):
@@ -84,6 +85,8 @@ class StockInfo(BaseModel):
     last_bar_date: str
     fetched_at: str
     data_source: DataSourceType
+    freshness_status: FreshnessStatusType = "DELAYED"
+    provider_name: str = "Yahoo Finance"
     data_notice: str
 
 
@@ -95,6 +98,8 @@ class StockHistoryResponse(BaseModel):
     bars: list[OHLCVBar]
     fetched_at: str
     data_source: DataSourceType
+    freshness_status: FreshnessStatusType = "DELAYED"
+    provider_name: str = "Yahoo Finance"
     data_notice: str
 
 
@@ -125,6 +130,7 @@ class PredictionResponse(BaseModel):
     horizon_days: int
     latest_close: float
     as_of_date: str
+    generated_at: Optional[str] = None
     indicators: dict[str, Optional[float]]
     reasons: list[str]
     top_features: list[FeatureImportanceItem]
@@ -133,6 +139,7 @@ class PredictionResponse(BaseModel):
     lookahead_bias_free: bool = True
     disclaimer: str
     data_source: DataSourceType
+    freshness_status: FreshnessStatusType = "DELAYED"
     data_notice: str
 
 
@@ -187,19 +194,46 @@ class AIPerformanceResponse(BaseModel):
     equity_curve: list[EquityPoint]
     disclaimer: str
     data_source: DataSourceType
+    freshness_status: FreshnessStatusType = "DELAYED"
     data_notice: str
 
 
-# --- Paper Trading ---
+# --- Paper Trading & Risk Management ---
+OrderType = Literal["MARKET", "LIMIT", "STOP_LOSS", "TAKE_PROFIT"]
+OrderStatus = Literal["PENDING", "FILLED", "CANCELLED", "REJECTED"]
+
+
 class PaperOrderRequest(BaseModel):
     symbol: str
     side: Literal["BUY", "SELL"]
+    order_type: OrderType = "MARKET"
     quantity: int = Field(..., gt=0, le=1_000_000)
+    limit_price: Optional[float] = Field(default=None, gt=0)
+    stop_loss_price: Optional[float] = Field(default=None, gt=0)
+    take_profit_price: Optional[float] = Field(default=None, gt=0)
 
     @field_validator("symbol")
     @classmethod
     def normalize_symbol(cls, v: str) -> str:
         return v.strip().upper()
+
+
+class OrderItem(BaseModel):
+    id: int
+    symbol: str
+    side: Literal["BUY", "SELL"]
+    order_type: OrderType
+    quantity: int
+    limit_price: Optional[float] = None
+    stop_loss_price: Optional[float] = None
+    take_profit_price: Optional[float] = None
+    executed_price: Optional[float] = None
+    status: OrderStatus
+    rejection_reason: Optional[str] = None
+    data_source: str
+    created_at: str
+    updated_at: str
+    filled_at: Optional[str] = None
 
 
 class HoldingItem(BaseModel):
@@ -215,12 +249,16 @@ class HoldingItem(BaseModel):
     unrealised_pnl: float
     unrealised_pnl_pct: float
     daily_pnl: float
+    stop_loss_price: Optional[float] = None
+    take_profit_price: Optional[float] = None
     data_source: DataSourceType
+    freshness_status: FreshnessStatusType = "DELAYED"
     last_bar_date: str
 
 
 class TransactionItem(BaseModel):
     id: int
+    order_id: Optional[int] = None
     symbol: str
     side: Literal["BUY", "SELL"]
     quantity: int
@@ -231,24 +269,47 @@ class TransactionItem(BaseModel):
     executed_at: str
 
 
+class RiskLimitsInfo(BaseModel):
+    max_order_value_inr: float
+    max_order_quantity: int
+    max_position_exposure_pct: float
+    max_open_positions: int
+
+
 class PortfolioResponse(BaseModel):
+    trading_mode: str = "PAPER"
+    live_trading_enabled: bool = False
     virtual_balance: float
+    available_funds: float
+    reserved_funds: float
     invested_value: float
     holdings_market_value: float
     total_portfolio_value: float
     unrealised_pnl: float
     realised_pnl: float
+    total_pnl: float
     daily_simulated_pnl: float
     total_return_pct: float
+    portfolio_exposure_pct: float
+    last_market_update: Optional[str] = None
+    risk_limits: RiskLimitsInfo
     holdings: list[HoldingItem]
+    orders: list[OrderItem] = []
     transactions: list[TransactionItem]
     paper_trading_notice: str = (
-        "Simulated paper trading using virtual ₹ INR only. No real money or live brokerage orders."
+        "PAPER TRADING – ACTIVE: Simulated trading using virtual ₹ INR only. LIVE TRADING – COMING SOON."
     )
 
 
 class OrderExecutionResponse(BaseModel):
-    transaction: TransactionItem
+    order: OrderItem
+    transaction: Optional[TransactionItem] = None
+    portfolio: PortfolioResponse
+    message: str
+
+
+class CancelOrderResponse(BaseModel):
+    order: OrderItem
     portfolio: PortfolioResponse
     message: str
 
@@ -273,8 +334,38 @@ class WatchlistItemResponse(BaseModel):
     change: float
     change_percent: float
     last_bar_date: str
+    fetched_at: Optional[str] = None
     data_source: DataSourceType
+    freshness_status: FreshnessStatusType = "DELAYED"
     data_notice: str
     ai_signal: Optional[Literal["BUY", "SELL", "HOLD"]] = None
     ai_confidence: Optional[float] = None
     horizon_days: int = 5
+
+
+# --- System & Brokers ---
+class BrokerStatusItem(BaseModel):
+    broker_id: str
+    display_name: str
+    status: Literal["ACTIVE", "COMING_SOON"]
+    live_trading_enabled: bool
+    supports_nse: bool
+    supports_bse: bool
+    configured: bool
+    description: str
+
+
+class SystemStatusResponse(BaseModel):
+    app: str
+    version: str
+    trading_mode: str
+    live_trading_enabled: bool
+    paper_trading_badge: str
+    live_trading_badge: str
+    database_backend: str
+    refresh_interval_seconds: int
+    scheduler_running: bool
+    last_refresh_at: Optional[str] = None
+    last_refresh_error: Optional[str] = None
+    tracked_symbols_count: int
+    brokers: list[BrokerStatusItem]
