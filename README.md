@@ -83,6 +83,19 @@ cd backend
 .venv\Scripts\pytest.exe -v
 ```
 
+### 5. Deploying the Backend on Render
+
+The backend pins **Python 3.12.8** via `backend/.python-version` so all scientific dependencies (`pandas`, `numpy`, `scikit-learn`, `pydantic-core`, `yfinance`) install from prebuilt Linux `cp312` wheels without compiling from source.
+
+Recommended Render Web Service settings:
+- **Root Directory**: `backend`
+- **Build Command**: `pip install -r requirements.txt`
+- **Start Command**: `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
+- **Environment Variables**:
+  - `PYTHON_VERSION=3.12.8` (optional if `Root Directory` is `backend`, recommended if deploying from repo root)
+  - `CORS_ORIGINS=https://your-frontend-url.onrender.com`
+  - `TRADEMIND_JWT_SECRET=<your-random-secret>`
+
 ---
 
 ## Future Supabase Integration

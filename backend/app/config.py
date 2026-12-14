@@ -37,12 +37,14 @@ class Settings:
     PRICE_CACHE_TTL_SECONDS: int = 300  # 5 minutes for delayed quotes/bars
     DEFAULT_PREDICTION_HORIZON_DAYS: int = 5
 
-    # CORS origins for Vite dev server
+    # CORS origins for Vite dev server + optional comma-separated deployed frontend URLs
     CORS_ORIGINS: list[str] = [
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
+        origin.strip()
+        for origin in os.getenv(
+            "CORS_ORIGINS",
+            "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000",
+        ).split(",")
+        if origin.strip()
     ]
 
 
