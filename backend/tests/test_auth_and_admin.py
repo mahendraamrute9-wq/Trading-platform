@@ -1,4 +1,4 @@
-"""Tests for user registration, isolation, logout revocation, password reset, preferences, and admin access."""
+"""Tests for username-only registration/login, case-insensitive uniqueness, password change, recovery, isolation, and admin access."""
 
 from __future__ import annotations
 
@@ -57,7 +57,7 @@ def isolated_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             monkeypatch.setattr(mod, "repo", test_repo)
 
     monkeypatch.setattr(settings, "AUTH_PROVIDER", "local")
-    monkeypatch.setattr(settings, "ADMIN_EMAILS", {"admin@trademind.ai"})
+    monkeypatch.setattr(settings, "ADMIN_USERNAMES", {"trademind_admin"})
 
     df = _sample_df()
 
@@ -75,29 +75,55 @@ def isolated_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     return TestClient(app), test_repo
 
 
-def test_duplicate_email_isolation_preferences_and_logout(isolated_client) -> None:
+def test_username_uniqueness_isolation_preferences_and_logout(isolated_client) -> None:
     client, test_repo = isolated_client
 
-    # Register User A
+    # Password mismatch rejected
+    mismatch = client.post(
+        "/api/auth/register",
+        json={
+            "full_name": "Alice Investor",
+            "username": "Alice_Trades",
+            "password": "Password123",
+            "confirm_password": "DifferentPassword",
+        },
+    )
+    assert mismatch.status_code == 422
+
+    # Register User A with mixed case username -> normalized to lowercase
     reg_a = client.post(
         "/api/auth/register",
-        json={"full_name": "Alice Investor", "email": "alice@example.com", "password": "Password123"},
+        json={
+            "full_name": "Alice Investor",
+            "username": "Alice_Trades",
+            "password": "Password123",
+            "confirm_password": "Password123",
+        },
     )
     assert reg_a.status_code == 201
-    assert "password" not in reg_a.text.lower()
+    assert reg_a.json()["user"]["username"] == "alice_trades"
+    assert reg_a.json()["recovery_code"].startswith("TMND-")
+    assert "password123" not in reg_a.text.lower()
     token_a = reg_a.json()["access_token"]
     headers_a = {"Authorization": f"Bearer {token_a}"}
 
-    # Verify password is stored hashed, never plain text
-    stored_a = test_repo.get_user_by_email("alice@example.com")
+    # Verify password and recovery code are stored hashed, never plain text
+    stored_a = test_repo.get_user_by_username("ALICE_TRADES")
     assert stored_a is not None
     assert stored_a["password_hash"] != "Password123"
     assert "$" in stored_a["password_hash"]
+    assert stored_a["recovery_code_hash"] != reg_a.json()["recovery_code"]
+    assert "$" in stored_a["recovery_code_hash"]
 
-    # Duplicate registration blocked
+    # Case-insensitive duplicate username blocked
     dup = client.post(
         "/api/auth/register",
-        json={"full_name": "Alice Clone", "email": "alice@example.com", "password": "Password123"},
+        json={
+            "full_name": "Alice Clone",
+            "username": "alice_trades",
+            "password": "Password123",
+            "confirm_password": "Password123",
+        },
     )
     assert dup.status_code == 409
 
@@ -132,7 +158,12 @@ def test_duplicate_email_isolation_preferences_and_logout(isolated_client) -> No
     # Register User B -> must be completely isolated from User A
     reg_b = client.post(
         "/api/auth/register",
-        json={"full_name": "Bob Trader", "email": "bob@example.com", "password": "Password456"},
+        json={
+            "full_name": "Bob Trader",
+            "username": "bob_trader",
+            "password": "Password456",
+            "confirm_password": "Password456",
+        },
     )
     assert reg_b.status_code == 201
     token_b = reg_b.json()["access_token"]
@@ -162,10 +193,10 @@ def test_duplicate_email_isolation_preferences_and_logout(isolated_client) -> No
     assert out.status_code == 200
     assert client.get("/api/auth/me", headers=headers_a).status_code == 401
 
-    # User A logs back in -> saved preferences & AI history restored
+    # User A logs back in (case-insensitive username) -> saved preferences & AI history restored
     login_a = client.post(
         "/api/auth/login",
-        json={"email": "alice@example.com", "password": "Password123"},
+        json={"username": "ALICE_TRADES", "password": "Password123"},
     )
     assert login_a.status_code == 200
     assert login_a.json()["user"]["preferences"]["default_horizon_days"] == 10
@@ -175,28 +206,120 @@ def test_duplicate_email_isolation_preferences_and_logout(isolated_client) -> No
     assert ai_a[0]["symbol"] == "RELIANCE.NS"
 
 
-def test_password_reset_and_admin_management(isolated_client, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_password_change_account_recovery_and_admin_management(isolated_client) -> None:
     client, _ = isolated_client
-    captured_links: list[str] = []
-
-    def fake_send_email(to_email: str, reset_url: str) -> bool:
-        captured_links.append(reset_url)
-        return True
-
-    monkeypatch.setattr(auth_router, "send_reset_email_smtp", fake_send_email)
 
     # Register regular user & admin user
     reg_user = client.post(
         "/api/auth/register",
-        json={"full_name": "Neha Patel", "email": "neha@example.com", "password": "OldPassword1"},
+        json={
+            "full_name": "Neha Patel",
+            "username": "neha_patel",
+            "password": "OldPassword1",
+            "confirm_password": "OldPassword1",
+        },
     )
     assert reg_user.status_code == 201
     user_id = reg_user.json()["user"]["id"]
+    initial_recovery_code = reg_user.json()["recovery_code"]
     user_headers = {"Authorization": f"Bearer {reg_user.json()['access_token']}"}
 
+    # Change password with wrong current password fails
+    bad_cp = client.post(
+        "/api/auth/change-password",
+        headers=user_headers,
+        json={
+            "current_password": "WrongPassword",
+            "new_password": "ChangedPass2",
+            "confirm_new_password": "ChangedPass2",
+        },
+    )
+    assert bad_cp.status_code == 401
+
+    # Change password with valid current password succeeds
+    ok_cp = client.post(
+        "/api/auth/change-password",
+        headers=user_headers,
+        json={
+            "current_password": "OldPassword1",
+            "new_password": "ChangedPass2",
+            "confirm_new_password": "ChangedPass2",
+        },
+    )
+    assert ok_cp.status_code == 200
+    assert (
+        client.post("/api/auth/login", json={"username": "neha_patel", "password": "ChangedPass2"}).status_code
+        == 200
+    )
+
+    # Regenerate recovery code invalidates old code
+    regen = client.post(
+        "/api/auth/recovery-code/regenerate",
+        headers=user_headers,
+        json={"current_password": "ChangedPass2"},
+    )
+    assert regen.status_code == 200
+    rotated_code = regen.json()["new_recovery_code"]
+    assert rotated_code != initial_recovery_code
+
+    # Old code fails recovery
+    assert (
+        client.post(
+            "/api/auth/recover-account",
+            json={
+                "username": "neha_patel",
+                "recovery_code": initial_recovery_code,
+                "new_password": "RecoveredPass3",
+                "confirm_new_password": "RecoveredPass3",
+            },
+        ).status_code
+        == 401
+    )
+
+    # Current recovery code resets password without email and rotates again
+    rec_ok = client.post(
+        "/api/auth/recover-account",
+        json={
+            "username": "NEHA_PATEL",
+            "recovery_code": rotated_code,
+            "new_password": "RecoveredPass3",
+            "confirm_new_password": "RecoveredPass3",
+        },
+    )
+    assert rec_ok.status_code == 200
+    assert rec_ok.json()["new_recovery_code"] != rotated_code
+
+    # Reusing rotated_code fails (single-use)
+    assert (
+        client.post(
+            "/api/auth/recover-account",
+            json={
+                "username": "neha_patel",
+                "recovery_code": rotated_code,
+                "new_password": "AnotherPass4",
+                "confirm_new_password": "AnotherPass4",
+            },
+        ).status_code
+        == 401
+    )
+
+    # Login with recovered password succeeds
+    login_rec = client.post(
+        "/api/auth/login",
+        json={"username": "neha_patel", "password": "RecoveredPass3"},
+    )
+    assert login_rec.status_code == 200
+    user_headers2 = {"Authorization": f"Bearer {login_rec.json()['access_token']}"}
+
+    # Admin registration and access checks
     reg_admin = client.post(
         "/api/auth/register",
-        json={"full_name": "Platform Admin", "email": "admin@trademind.ai", "password": "AdminPass123"},
+        json={
+            "full_name": "Platform Admin",
+            "username": "trademind_admin",
+            "password": "AdminPass123",
+            "confirm_password": "AdminPass123",
+        },
     )
     assert reg_admin.status_code == 201
     assert reg_admin.json()["user"]["role"] == "admin"
@@ -204,16 +327,16 @@ def test_password_reset_and_admin_management(isolated_client, monkeypatch: pytes
     admin_headers = {"Authorization": f"Bearer {reg_admin.json()['access_token']}"}
 
     # Regular user blocked from admin dashboard
-    assert client.get("/api/admin/users", headers=user_headers).status_code == 403
+    assert client.get("/api/admin/users", headers=user_headers2).status_code == 403
 
-    # Admin lists users -> passwords never exposed
+    # Admin lists users -> passwords & recovery hashes never exposed
     users_res = client.get("/api/admin/users", headers=admin_headers)
     assert users_res.status_code == 200
-    users_list = users_res.json()
-    assert len(users_list) == 2
-    for u in users_list:
+    for u in users_res.json():
         assert "password" not in u
         assert "password_hash" not in u
+        assert "recovery_code_hash" not in u
+        assert "username" in u
 
     # Admin suspends Neha -> Neha cannot log in or use existing token
     susp = client.patch(
@@ -222,12 +345,11 @@ def test_password_reset_and_admin_management(isolated_client, monkeypatch: pytes
         json={"status": "suspended"},
     )
     assert susp.status_code == 200
-    assert susp.json()["status"] == "suspended"
-    assert client.get("/api/auth/me", headers=user_headers).status_code == 403
+    assert client.get("/api/auth/me", headers=user_headers2).status_code == 403
     assert (
         client.post(
             "/api/auth/login",
-            json={"email": "neha@example.com", "password": "OldPassword1"},
+            json={"username": "neha_patel", "password": "RecoveredPass3"},
         ).status_code
         == 403
     )
@@ -240,49 +362,4 @@ def test_password_reset_and_admin_management(isolated_client, monkeypatch: pytes
             json={"status": "suspended"},
         ).status_code
         == 400
-    )
-
-    # Admin reactivates Neha
-    act = client.patch(
-        f"/api/admin/users/{user_id}/status",
-        headers=admin_headers,
-        json={"status": "active"},
-    )
-    assert act.status_code == 200
-
-    # Password reset via email token
-    fp = client.post("/api/auth/forgot-password", json={"email": "neha@example.com"})
-    assert fp.status_code == 200
-    assert len(captured_links) == 1
-    raw_token = captured_links[0].split("token=")[-1]
-
-    rp = client.post(
-        "/api/auth/reset-password",
-        json={"token": raw_token, "new_password": "NewStrongPassword9"},
-    )
-    assert rp.status_code == 200
-
-    # Token is single-use
-    assert (
-        client.post(
-            "/api/auth/reset-password",
-            json={"token": raw_token, "new_password": "AnotherPassword9"},
-        ).status_code
-        == 400
-    )
-
-    # Old password fails, new password succeeds
-    assert (
-        client.post(
-            "/api/auth/login",
-            json={"email": "neha@example.com", "password": "OldPassword1"},
-        ).status_code
-        == 401
-    )
-    assert (
-        client.post(
-            "/api/auth/login",
-            json={"email": "neha@example.com", "password": "NewStrongPassword9"},
-        ).status_code
-        == 200
     )

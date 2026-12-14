@@ -102,10 +102,9 @@ Recommended Render Web Service settings:
   - **Supabase Authentication & PostgreSQL RLS**:
     - `DATABASE_BACKEND=supabase` & `AUTH_PROVIDER=supabase` (auto-enabled when `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, and `SUPABASE_SECRET_KEY` are set)
     - `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` (`sb_publishable_...` or legacy `SUPABASE_ANON_KEY`), `SUPABASE_SECRET_KEY` (`sb_secret_...` or legacy `SUPABASE_SERVICE_ROLE_KEY`) — kept strictly server-side; apply `backend/app/database/supabase_schema.sql` in Supabase SQL Editor for tables, triggers, and RLS policies.
-  - **Admin & Password Reset**:
-    - `ADMIN_EMAILS=admin@yourdomain.com` (comma-separated emails granted `admin` role on signup for `/admin` user access management)
-    - `PASSWORD_RESET_REDIRECT_URL=https://your-vercel-app.vercel.app/auth?mode=reset`
-    - Optional SMTP for local auth mode: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`
+  - **Admin & Account Security**:
+    - `ADMIN_USERNAMES=trademind_admin` (comma-separated usernames granted `admin` role on signup for `/admin` user access management)
+    - Username-only authentication with hashed backup recovery codes (no email required) and server-side `/api/auth/change-password` + `/api/auth/recover-account`.
   - Future Broker Placeholders (kept server-side, live trading disabled): `ZERODHA_API_KEY`, `UPSTOX_CLIENT_ID`, `ANGELONE_API_KEY`
 
 ### 6. Deploying the Frontend on Vercel

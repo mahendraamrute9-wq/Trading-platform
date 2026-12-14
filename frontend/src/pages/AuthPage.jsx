@@ -1,20 +1,26 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { KeyRound, Lock, Mail, Sparkles, User } from 'lucide-react';
+import { AtSign, Check, Copy, KeyRound, Lock, ShieldCheck, Sparkles, User } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../services/api';
 import DisclaimerBanner from '../components/DisclaimerBanner';
+
+const USERNAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{2,31}$/;
 
 export default function AuthPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const initialMode = searchParams.get('mode') || 'login';
   const [mode, setMode] = useState(
-    ['login', 'register', 'forgot', 'reset'].includes(initialMode) ? initialMode : 'login'
+    ['login', 'register', 'recover'].includes(initialMode) ? initialMode : 'login'
   );
   const [fullName, setFullName] = useState('');
-  const [email, setEmail] = useState('');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [resetToken, setResetToken] = useState(searchParams.get('token') || '');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [recoveryCode, setRecoveryCode] = useState('');
+  const [issuedRecoveryCode, setIssuedRecoveryCode] = useState('');
+  const [copied, setCopied] = useState(false);
+
   const [touched, setTouched] = useState({});
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -23,37 +29,25 @@ export default function AuthPage() {
   const { login, register, user } = useAuth();
   const navigate = useNavigate();
 
-  // Detect Supabase email recovery hash (#access_token=...&type=recovery) or query token
   useEffect(() => {
-    if (window.location.hash) {
-      const hashParams = new URLSearchParams(window.location.hash.slice(1));
-      const accessToken = hashParams.get('access_token');
-      const type = hashParams.get('type');
-      if (accessToken && type === 'recovery') {
-        setResetToken(accessToken);
-        setMode('reset');
-        return;
-      }
-    }
     const paramMode = searchParams.get('mode');
-    if (paramMode && ['login', 'register', 'forgot', 'reset'].includes(paramMode)) {
+    if (paramMode && ['login', 'register', 'recover'].includes(paramMode)) {
       setMode(paramMode);
     }
-    const qToken = searchParams.get('token');
-    if (qToken) setResetToken(qToken);
   }, [searchParams]);
 
   useEffect(() => {
-    if (user && mode !== 'reset') {
+    if (user && !issuedRecoveryCode) {
       navigate('/dashboard', { replace: true });
     }
-  }, [user, mode, navigate]);
+  }, [user, issuedRecoveryCode, navigate]);
 
   const switchMode = (nextMode) => {
     setMode(nextMode);
     setError('');
     setNotice('');
     setTouched({});
+    setIssuedRecoveryCode('');
     setSearchParams({ mode: nextMode });
   };
 
@@ -61,11 +55,28 @@ export default function AuthPage() {
     setTouched((prev) => ({ ...prev, [field]: true }));
   };
 
+  const handleCopyCode = async () => {
+    if (!issuedRecoveryCode) return;
+    try {
+      await navigator.clipboard.writeText(issuedRecoveryCode);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
     setNotice('');
-    setTouched({ fullName: true, email: true, password: true, resetToken: true });
+    setTouched({
+      fullName: true,
+      username: true,
+      password: true,
+      confirmPassword: true,
+      recoveryCode: true,
+    });
 
     if (!e.currentTarget.checkValidity()) {
       const firstInvalid = e.currentTarget.querySelector(':invalid');
@@ -73,44 +84,109 @@ export default function AuthPage() {
       return;
     }
 
+    if ((mode === 'register' || mode === 'recover') && password !== confirmPassword) {
+      setError('Passwords do not match.');
+      return;
+    }
+
     setSubmitting(true);
     try {
       if (mode === 'register') {
-        const res = await register(fullName.trim(), email.trim(), password);
-        if (res.requires_email_confirmation) {
+        const res = await register(fullName.trim(), username.trim(), password, confirmPassword);
+        if (res.recovery_code) {
+          setIssuedRecoveryCode(res.recovery_code);
           setNotice(res.message);
-          setMode('login');
         } else {
           navigate('/dashboard');
         }
       } else if (mode === 'login') {
-        await login(email.trim(), password);
+        await login(username.trim(), password);
         navigate('/dashboard');
-      } else if (mode === 'forgot') {
-        const res = await api.forgotPassword(email.trim());
-        setNotice(res.message);
-      } else if (mode === 'reset') {
-        const res = await api.resetPassword(resetToken.trim(), password);
+      } else if (mode === 'recover') {
+        const res = await api.recoverAccount({
+          username: username.trim(),
+          recovery_code: recoveryCode.trim(),
+          new_password: password,
+          confirm_new_password: confirmPassword,
+        });
+        setIssuedRecoveryCode(res.new_recovery_code);
         setNotice(res.message);
         setPassword('');
-        setMode('login');
+        setConfirmPassword('');
+        setRecoveryCode('');
       }
     } catch (err) {
-      setError(err.message || 'Authentication request failed. Please check your details.');
+      setError(err.message || 'Authentication failed. Please check your details.');
     } finally {
       setSubmitting(false);
     }
   };
 
-  const emailInvalid =
-    (mode === 'login' || mode === 'register' || mode === 'forgot') &&
-    touched.email &&
-    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
-  const passwordInvalid =
-    (mode === 'login' || mode === 'register' || mode === 'reset') &&
-    touched.password &&
-    password.length < 6;
+  const usernameInvalid =
+    touched.username &&
+    (mode === 'register' ? !USERNAME_RE.test(username.trim()) : username.trim().length < 3);
+  const passwordInvalid = touched.password && password.length < 6;
+  const confirmInvalid =
+    (mode === 'register' || mode === 'recover') &&
+    touched.confirmPassword &&
+    (confirmPassword.length < 6 || confirmPassword !== password);
   const nameInvalid = mode === 'register' && touched.fullName && fullName.trim().length < 2;
+
+  // Show one-time recovery code card right after signup or recovery
+  if (issuedRecoveryCode) {
+    return (
+      <div className="mx-auto max-w-md px-4 py-12 sm:px-6">
+        <div className="rounded-2xl border border-emerald-500/40 bg-navy-900 p-6 shadow-xl sm:p-8">
+          <div className="mb-4 flex items-center gap-2 text-emerald-300">
+            <ShieldCheck className="h-6 w-6" aria-hidden="true" />
+            <h1 className="text-xl font-bold text-white">Save Your Account Recovery Code</h1>
+          </div>
+          <p className="text-sm text-slate-300">
+            {notice ||
+              'TradeMind AI does not use email. Store this single-use recovery code safely—you need it if you ever forget your password.'}
+          </p>
+
+          <div className="my-5 flex items-center justify-between gap-2 rounded-xl border border-navy-600 bg-navy-950 px-4 py-3">
+            <code className="font-num text-base font-bold tracking-wider text-sky-300">
+              {issuedRecoveryCode}
+            </code>
+            <button
+              type="button"
+              onClick={handleCopyCode}
+              className="inline-flex items-center gap-1 rounded-lg border border-navy-700 bg-navy-800 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:border-sky-500/50"
+            >
+              {copied ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                  <span>Copied</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Copy</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setIssuedRecoveryCode('');
+              if (user) {
+                navigate('/dashboard');
+              } else {
+                switchMode('login');
+              }
+            }}
+            className="w-full rounded-xl bg-sky-500 py-2.5 text-sm font-semibold text-navy-950 transition hover:bg-sky-400"
+          >
+            {user ? 'I Saved My Code — Open Dashboard' : 'I Saved My Code — Sign In'}
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="mx-auto max-w-md px-4 py-12 sm:px-6">
@@ -123,24 +199,20 @@ export default function AuthPage() {
           <h1 className="text-2xl font-bold text-white">
             {mode === 'register'
               ? 'Create TradeMind Account'
-              : mode === 'forgot'
-                ? 'Reset Your Password'
-                : mode === 'reset'
-                  ? 'Set a New Password'
-                  : 'Sign in to TradeMind AI'}
+              : mode === 'recover'
+                ? 'Recover Account'
+                : 'Sign in to TradeMind AI'}
           </h1>
           <p className="mt-1 text-sm text-slate-400">
             {mode === 'register'
-              ? 'Practise NSE & BSE paper trading with private, persistent accounts.'
-              : mode === 'forgot'
-                ? 'Enter your registered email to receive password reset instructions.'
-                : mode === 'reset'
-                  ? 'Enter your reset token and choose a new password.'
-                  : 'Restore your saved portfolio, watchlist, and trading preferences.'}
+              ? 'Register with a unique username—no email required.'
+              : mode === 'recover'
+                ? 'Use your username and backup recovery code to set a new password.'
+                : 'Sign in with your username to restore your portfolio & preferences.'}
           </p>
         </div>
 
-        {(mode === 'login' || mode === 'register') && (
+        {mode !== 'recover' && (
           <div role="tablist" aria-label="Authentication mode" className="mb-6">
             <button
               type="button"
@@ -220,112 +292,153 @@ export default function AuthPage() {
             </div>
           )}
 
-          {(mode === 'login' || mode === 'register' || mode === 'forgot') && (
-            <div>
-              <label htmlFor="email" className="mb-1 block text-sm font-medium text-slate-200">
-                Email Address
-              </label>
-              <span id="email-hint" className="mb-1.5 block text-xs text-slate-400">
-                Format: you@example.com
-              </span>
-              <div className="relative">
-                <Mail
-                  className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-slate-400"
-                  aria-hidden="true"
-                />
-                <input
-                  id="email"
-                  name="email"
-                  type="email"
-                  required
-                  autoComplete="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  onBlur={() => handleBlur('email')}
-                  aria-invalid={emailInvalid ? 'true' : 'false'}
-                  aria-describedby={emailInvalid ? 'email-hint email-error' : 'email-hint'}
-                  className={`tm-input pl-9 ${emailInvalid ? 'user-invalid-fallback' : ''}`}
-                  placeholder="trader@example.com"
-                />
-                <div id="email-error" className="tm-error-msg">
-                  <span role="img" aria-label="Error">
-                    !
-                  </span>
-                  <span>Enter an email address in the format you@example.com.</span>
-                </div>
+          <div>
+            <label htmlFor="username" className="mb-1 block text-sm font-medium text-slate-200">
+              Username
+            </label>
+            <span id="username-hint" className="mb-1.5 block text-xs text-slate-400">
+              3–32 characters (letters, numbers, _, ., -), case-insensitive
+            </span>
+            <div className="relative">
+              <AtSign
+                className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-slate-400"
+                aria-hidden="true"
+              />
+              <input
+                id="username"
+                name="username"
+                type="text"
+                required
+                minLength={3}
+                maxLength={32}
+                pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{2,31}"
+                autoComplete="username"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                onBlur={() => handleBlur('username')}
+                aria-invalid={usernameInvalid ? 'true' : 'false'}
+                aria-describedby={usernameInvalid ? 'username-hint username-error' : 'username-hint'}
+                className={`tm-input pl-9 ${usernameInvalid ? 'user-invalid-fallback' : ''}`}
+                placeholder="aarav_trades"
+              />
+              <div id="username-error" className="tm-error-msg">
+                <span role="img" aria-label="Error">
+                  !
+                </span>
+                <span>Enter a valid username (3–32 characters, starting with a letter or digit).</span>
               </div>
             </div>
-          )}
+          </div>
 
-          {mode === 'reset' && (
+          {mode === 'recover' && (
             <div>
-              <label htmlFor="reset-token" className="mb-1 block text-sm font-medium text-slate-200">
-                Reset Token
+              <label htmlFor="recovery-code" className="mb-1 block text-sm font-medium text-slate-200">
+                Backup Recovery Code
               </label>
+              <span id="recovery-hint" className="mb-1.5 block text-xs text-slate-400">
+                Format: TMND-XXXX-XXXX-XXXX
+              </span>
               <div className="relative">
                 <KeyRound
                   className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-slate-400"
                   aria-hidden="true"
                 />
                 <input
-                  id="reset-token"
-                  name="resetToken"
+                  id="recovery-code"
+                  name="recoveryCode"
                   type="text"
                   required
-                  minLength={10}
-                  value={resetToken}
-                  onChange={(e) => setResetToken(e.target.value)}
-                  className="tm-input pl-9 font-num text-xs"
-                  placeholder="Paste reset token from your email"
+                  minLength={8}
+                  value={recoveryCode}
+                  onChange={(e) => setRecoveryCode(e.target.value)}
+                  aria-describedby="recovery-hint"
+                  className="tm-input pl-9 font-num uppercase"
+                  placeholder="TMND-XXXX-XXXX-XXXX"
                 />
               </div>
             </div>
           )}
 
-          {(mode === 'login' || mode === 'register' || mode === 'reset') && (
-            <div>
-              <div className="mb-1 flex items-center justify-between">
-                <label htmlFor="password" className="block text-sm font-medium text-slate-200">
-                  {mode === 'reset' ? 'New Password' : 'Password'}
-                </label>
-                {mode === 'login' && (
-                  <button
-                    type="button"
-                    onClick={() => switchMode('forgot')}
-                    className="text-xs font-medium text-sky-400 hover:underline"
-                  >
-                    Forgot password?
-                  </button>
-                )}
+          <div>
+            <div className="mb-1 flex items-center justify-between">
+              <label htmlFor="password" className="block text-sm font-medium text-slate-200">
+                {mode === 'recover' ? 'New Password' : 'Password'}
+              </label>
+              {mode === 'login' && (
+                <button
+                  type="button"
+                  onClick={() => switchMode('recover')}
+                  className="text-xs font-medium text-sky-400 hover:underline"
+                >
+                  Forgot password?
+                </button>
+              )}
+            </div>
+            <span id="password-hint" className="mb-1.5 block text-xs text-slate-400">
+              Minimum 6 characters
+            </span>
+            <div className="relative">
+              <Lock
+                className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-slate-400"
+                aria-hidden="true"
+              />
+              <input
+                id="password"
+                name="password"
+                type="password"
+                required
+                minLength={6}
+                autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                onBlur={() => handleBlur('password')}
+                aria-invalid={passwordInvalid ? 'true' : 'false'}
+                aria-describedby={passwordInvalid ? 'password-hint password-error' : 'password-hint'}
+                className={`tm-input pl-9 ${passwordInvalid ? 'user-invalid-fallback' : ''}`}
+                placeholder="••••••••"
+              />
+              <div id="password-error" className="tm-error-msg">
+                <span role="img" aria-label="Error">
+                  !
+                </span>
+                <span>Password must be at least 6 characters long.</span>
               </div>
-              <span id="password-hint" className="mb-1.5 block text-xs text-slate-400">
-                Minimum 6 characters
-              </span>
+            </div>
+          </div>
+
+          {(mode === 'register' || mode === 'recover') && (
+            <div>
+              <label
+                htmlFor="confirm-password"
+                className="mb-1 block text-sm font-medium text-slate-200"
+              >
+                {mode === 'recover' ? 'Confirm New Password' : 'Confirm Password'}
+              </label>
               <div className="relative">
                 <Lock
                   className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-slate-400"
                   aria-hidden="true"
                 />
                 <input
-                  id="password"
-                  name="password"
+                  id="confirm-password"
+                  name="confirmPassword"
                   type="password"
                   required
                   minLength={6}
-                  autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  onBlur={() => handleBlur('password')}
-                  aria-invalid={passwordInvalid ? 'true' : 'false'}
-                  aria-describedby={passwordInvalid ? 'password-hint password-error' : 'password-hint'}
-                  className={`tm-input pl-9 ${passwordInvalid ? 'user-invalid-fallback' : ''}`}
+                  autoComplete="new-password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  onBlur={() => handleBlur('confirmPassword')}
+                  aria-invalid={confirmInvalid ? 'true' : 'false'}
+                  aria-describedby={confirmInvalid ? 'confirm-error' : undefined}
+                  className={`tm-input pl-9 ${confirmInvalid ? 'user-invalid-fallback' : ''}`}
                   placeholder="••••••••"
                 />
-                <div id="password-error" className="tm-error-msg">
+                <div id="confirm-error" className="tm-error-msg">
                   <span role="img" aria-label="Error">
                     !
                   </span>
-                  <span>Password must be at least 6 characters long.</span>
+                  <span>Passwords must match and be at least 6 characters.</span>
                 </div>
               </div>
             </div>
@@ -340,14 +453,12 @@ export default function AuthPage() {
               ? 'Please wait...'
               : mode === 'register'
                 ? 'Create Account & Claim ₹1,00,000'
-                : mode === 'forgot'
-                  ? 'Send Password Reset Email'
-                  : mode === 'reset'
-                    ? 'Update Password'
-                    : 'Sign In'}
+                : mode === 'recover'
+                  ? 'Reset Password with Recovery Code'
+                  : 'Sign In'}
           </button>
 
-          {(mode === 'forgot' || mode === 'reset') && (
+          {mode === 'recover' && (
             <button
               type="button"
               onClick={() => switchMode('login')}

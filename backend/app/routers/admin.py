@@ -21,7 +21,7 @@ def _to_admin_item(row: dict) -> AdminUserItem:
     return AdminUserItem(
         id=row["id"],
         full_name=row["full_name"],
-        email=row["email"],
+        username=row.get("username") or "",
         role=row.get("role", "user"),
         status=row.get("status", "active"),
         virtual_balance=round(float(row["virtual_balance"]), 2),

@@ -12,6 +12,7 @@ import PaperTradingPage from './pages/PaperTradingPage';
 import AIPerformancePage from './pages/AIPerformancePage';
 import WatchlistPage from './pages/WatchlistPage';
 import AdminDashboardPage from './pages/AdminDashboardPage';
+import AccountPage from './pages/AccountPage';
 
 function ProtectedRoute({ children }) {
   const { user, loading } = useAuth();
@@ -82,6 +83,14 @@ export default function App() {
                   element={
                     <ProtectedRoute>
                       <WatchlistPage />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/account"
+                  element={
+                    <ProtectedRoute>
+                      <AccountPage />
                     </ProtectedRoute>
                   }
                 />

@@ -75,11 +75,12 @@ class Settings:
     PASSWORD_RESET_REDIRECT_URL: str = os.getenv(
         "PASSWORD_RESET_REDIRECT_URL", "http://localhost:5173/auth?mode=reset"
     )
-    ADMIN_EMAILS: set[str] = {
-        e.strip().lower()
-        for e in os.getenv("ADMIN_EMAILS", "").split(",")
-        if e.strip()
+    ADMIN_USERNAMES: set[str] = {
+        u.strip().lower()
+        for u in os.getenv("ADMIN_USERNAMES", os.getenv("ADMIN_EMAILS", "")).split(",")
+        if u.strip()
     }
+    ADMIN_EMAILS: set[str] = ADMIN_USERNAMES
 
     # Optional SMTP email settings for local password reset delivery
     SMTP_HOST: str = os.getenv("SMTP_HOST", "")

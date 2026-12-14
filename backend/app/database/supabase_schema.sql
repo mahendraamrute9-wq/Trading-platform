@@ -1,10 +1,11 @@
--- TradeMind AI Safe & Idempotent Supabase / PostgreSQL Migration
+-- TradeMind AI Safe & Idempotent Supabase / PostgreSQL Migration (Username-Only Auth + Profiles)
 -- Safe to run on fresh or existing Supabase projects (never drops tables or deletes data).
 
 create table if not exists public.users (
   id uuid primary key references auth.users(id) on delete cascade,
   full_name text not null,
   email text not null unique,
+  username text,
   role text not null default 'user' check (role in ('user', 'admin')),
   status text not null default 'active' check (status in ('active', 'suspended')),
   virtual_balance numeric(14,2) not null default 100000.00,
@@ -14,11 +15,44 @@ create table if not exists public.users (
   created_at timestamptz not null default now()
 );
 
--- Safe forward column additions if an earlier schema version already exists
+alter table public.users add column if not exists username text;
 alter table public.users add column if not exists role text not null default 'user';
 alter table public.users add column if not exists status text not null default 'active';
 alter table public.users add column if not exists preferences_json jsonb not null default '{"default_exchange":"NSE","default_horizon_days":5,"default_order_type":"MARKET","default_timeframe":"6mo","show_sma20":true,"show_ema20":true,"show_sma50":false}'::jsonb;
 alter table public.users add column if not exists last_login_at timestamptz;
+
+-- Dedicated profiles table storing usernames, full names, internal auth mapping, and hashed recovery code
+create table if not exists public.profiles (
+  id uuid primary key references auth.users(id) on delete cascade,
+  username text not null,
+  full_name text not null,
+  auth_email text not null unique,
+  recovery_code_hash text,
+  updated_at timestamptz not null default now(),
+  created_at timestamptz not null default now()
+);
+
+create unique index if not exists idx_profiles_username_lower on public.profiles (lower(username));
+
+-- Safe backfill for any existing users rows created before profiles table existed
+insert into public.profiles (id, username, full_name, auth_email, created_at)
+select
+  u.id,
+  coalesce(
+    nullif(lower(trim(u.username)), ''),
+    lower(regexp_replace(split_part(u.email, '@', 1), '[^a-zA-Z0-9_.-]', '', 'g')) || '_' || substr(u.id::text, 1, 6)
+  ),
+  u.full_name,
+  u.email,
+  u.created_at
+from public.users u
+where not exists (select 1 from public.profiles p where p.id = u.id)
+on conflict (id) do nothing;
+
+update public.users u
+set username = p.username
+from public.profiles p
+where u.id = p.id and (u.username is null or u.username = '');
 
 create table if not exists public.holdings (
   id bigint generated always as identity primary key,
@@ -112,7 +146,7 @@ create table if not exists public.revoked_tokens (
   revoked_at timestamptz not null default now()
 );
 
--- Indexes for query performance
+-- Indexes
 create index if not exists idx_orders_user_status on public.orders(user_id, status);
 create index if not exists idx_transactions_user_id on public.transactions(user_id, id desc);
 create index if not exists idx_ai_predictions_symbol_id on public.ai_predictions(symbol, id desc);
@@ -133,7 +167,7 @@ as $$
   );
 $$;
 
--- Automatically provision a private ₹1,00,000 paper trading profile on auth.users signup
+-- Provision users + profiles + starter watchlist on auth.users signup
 create or replace function public.handle_new_auth_user()
 returns trigger
 language plpgsql
@@ -142,14 +176,23 @@ set search_path = public
 as $$
 declare
   derived_name text;
+  derived_username text;
 begin
   derived_name := coalesce(
     nullif(trim(new.raw_user_meta_data->>'full_name'), ''),
-    split_part(coalesce(new.email, 'trader'), '@', 1)
+    'Trader'
+  );
+  derived_username := coalesce(
+    nullif(lower(trim(new.raw_user_meta_data->>'username')), ''),
+    'trader_' || substr(new.id::text, 1, 8)
   );
 
-  insert into public.users (id, full_name, email, role, status, virtual_balance, realised_pnl)
-  values (new.id, derived_name, lower(new.email), 'user', 'active', 100000.00, 0.00)
+  insert into public.users (id, full_name, email, username, role, status, virtual_balance, realised_pnl)
+  values (new.id, derived_name, lower(new.email), derived_username, 'user', 'active', 100000.00, 0.00)
+  on conflict (id) do nothing;
+
+  insert into public.profiles (id, username, full_name, auth_email)
+  values (new.id, derived_username, derived_name, lower(new.email))
   on conflict (id) do nothing;
 
   insert into public.watchlist (user_id, symbol)
@@ -194,6 +237,7 @@ create trigger trg_protect_user_sensitive_columns
 
 -- Enable Row Level Security (RLS) on all tables
 alter table public.users enable row level security;
+alter table public.profiles enable row level security;
 alter table public.holdings enable row level security;
 alter table public.orders enable row level security;
 alter table public.transactions enable row level security;
@@ -202,7 +246,7 @@ alter table public.market_cache enable row level security;
 alter table public.ai_predictions enable row level security;
 alter table public.revoked_tokens enable row level security;
 
--- Idempotent RLS Policies (strict per-user isolation)
+-- Idempotent RLS Policies
 drop policy if exists "Users view own profile or admin views all" on public.users;
 create policy "Users view own profile or admin views all"
   on public.users for select
@@ -217,6 +261,22 @@ create policy "Users update own profile or admin manages access"
 drop policy if exists "Users insert own profile on signup" on public.users;
 create policy "Users insert own profile on signup"
   on public.users for insert
+  with check (auth.uid() = id);
+
+drop policy if exists "Users view own profiles row or admin views all" on public.profiles;
+create policy "Users view own profiles row or admin views all"
+  on public.profiles for select
+  using (auth.uid() = id or public.is_active_admin());
+
+drop policy if exists "Users update own profiles row" on public.profiles;
+create policy "Users update own profiles row"
+  on public.profiles for update
+  using (auth.uid() = id)
+  with check (auth.uid() = id);
+
+drop policy if exists "Users insert own profiles row" on public.profiles;
+create policy "Users insert own profiles row"
+  on public.profiles for insert
   with check (auth.uid() = id);
 
 drop policy if exists "Users manage own holdings" on public.holdings;
@@ -246,5 +306,3 @@ create policy "Users read own or public AI predictions" on public.ai_predictions
 drop policy if exists "Users insert own AI predictions" on public.ai_predictions;
 create policy "Users insert own AI predictions" on public.ai_predictions
   for insert with check (auth.uid() = user_id);
-
--- Note: revoked_tokens has RLS enabled with zero public policies (accessible only via backend Secret Key).

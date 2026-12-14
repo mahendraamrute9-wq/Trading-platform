@@ -97,20 +97,35 @@ class SupabaseRepository(DatabaseRepository):
         # Schema & RLS policies are managed via backend/app/database/supabase_schema.sql
         return None
 
+    def _merge_profile(self, user_row: dict[str, Any], profile_row: Optional[dict[str, Any]]) -> dict[str, Any]:
+        merged = dict(user_row)
+        if profile_row:
+            merged["username"] = profile_row.get("username") or merged.get("username")
+            merged["full_name"] = profile_row.get("full_name") or merged.get("full_name")
+            merged["auth_email"] = profile_row.get("auth_email") or merged.get("email")
+            merged["recovery_code_hash"] = profile_row.get("recovery_code_hash")
+        else:
+            merged["auth_email"] = merged.get("email")
+        return self._hydrate_user(merged)  # type: ignore[return-value]
+
     def create_user(
         self,
         full_name: str,
         email: str,
         password_hash: str,
         initial_balance: float,
+        username: Optional[str] = None,
+        recovery_code_hash: Optional[str] = None,
         role: str = "user",
         status: str = "active",
         external_id: Optional[str] = None,
     ) -> dict[str, Any]:
         now = self._now_iso()
+        clean_username = (username or email.split("@")[0]).strip().lower()
         payload: dict[str, Any] = {
             "full_name": full_name,
             "email": email,
+            "username": clean_username,
             "role": role,
             "status": status,
             "virtual_balance": initial_balance,
@@ -131,20 +146,68 @@ class SupabaseRepository(DatabaseRepository):
             rows = self._request("POST", "users", json_body=payload)
         user = rows[0] if rows else payload
         uid = user["id"]
+
+        profile_payload = {
+            "id": uid,
+            "username": clean_username,
+            "full_name": full_name,
+            "auth_email": email,
+            "recovery_code_hash": recovery_code_hash,
+            "updated_at": now,
+        }
+        prof_rows = self._request(
+            "POST",
+            "profiles",
+            params={"on_conflict": "id"},
+            json_body=profile_payload,
+            prefer="resolution=merge-duplicates,return=representation",
+        )
+        profile = prof_rows[0] if prof_rows else profile_payload
+
         for sym in ("RELIANCE.NS", "TCS.NS", "INFY.NS", "HDFCBANK.NS"):
             try:
                 self.add_to_watchlist(uid, sym)
             except Exception:
                 pass
-        return self._hydrate_user(user)  # type: ignore[return-value]
+        return self._merge_profile(user, profile)
+
+    def get_user_by_username(self, username: str) -> Optional[dict[str, Any]]:
+        clean = username.strip().lower()
+        prof_rows = self._request(
+            "GET", "profiles", params={"username": f"eq.{clean}", "limit": 1}
+        )
+        if prof_rows:
+            prof = prof_rows[0]
+            u_rows = self._request("GET", "users", params={"id": f"eq.{prof['id']}", "limit": 1})
+            if u_rows:
+                return self._merge_profile(u_rows[0], prof)
+        u_rows = self._request("GET", "users", params={"username": f"eq.{clean}", "limit": 1})
+        return self._hydrate_user(u_rows[0]) if u_rows else None
 
     def get_user_by_email(self, email: str) -> Optional[dict[str, Any]]:
-        rows = self._request("GET", "users", params={"email": f"eq.{email}", "limit": 1})
-        return self._hydrate_user(rows[0]) if rows else None
+        clean = email.strip().lower()
+        rows = self._request("GET", "users", params={"email": f"eq.{clean}", "limit": 1})
+        if not rows:
+            return None
+        user = rows[0]
+        prof_rows = self._request("GET", "profiles", params={"id": f"eq.{user['id']}", "limit": 1})
+        return self._merge_profile(user, prof_rows[0] if prof_rows else None)
 
     def get_user_by_id(self, user_id: UserId) -> Optional[dict[str, Any]]:
         rows = self._request("GET", "users", params={"id": f"eq.{user_id}", "limit": 1})
-        return self._hydrate_user(rows[0]) if rows else None
+        if not rows:
+            return None
+        user = rows[0]
+        prof_rows = self._request("GET", "profiles", params={"id": f"eq.{user_id}", "limit": 1})
+        return self._merge_profile(user, prof_rows[0] if prof_rows else None)
+
+    def update_user_recovery_hash(self, user_id: UserId, recovery_code_hash: str) -> None:
+        self._request(
+            "PATCH",
+            "profiles",
+            params={"id": f"eq.{user_id}"},
+            json_body={"recovery_code_hash": recovery_code_hash, "updated_at": self._now_iso()},
+        )
 
     def update_user_balances(
         self, user_id: UserId, virtual_balance: float, realised_pnl: float
@@ -186,7 +249,7 @@ class SupabaseRepository(DatabaseRepository):
             "GET",
             "users",
             params={
-                "select": "id,full_name,email,role,status,virtual_balance,realised_pnl,last_login_at,created_at",
+                "select": "id,full_name,username,role,status,virtual_balance,realised_pnl,last_login_at,created_at",
                 "order": "created_at.desc",
             },
         )

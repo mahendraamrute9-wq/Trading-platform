@@ -2,8 +2,20 @@
 
 from __future__ import annotations
 
+import re
 from typing import Literal, Optional, Union
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+USERNAME_REGEX = re.compile(r"^[a-z0-9][a-z0-9_.-]{2,31}$")
+
+
+def _normalize_username(v: str) -> str:
+    clean = v.strip().lower()
+    if not USERNAME_REGEX.match(clean):
+        raise ValueError(
+            "Username must be 3–32 characters, start with a letter or number, and contain only letters, numbers, '_', '.', or '-'."
+        )
+    return clean
 
 
 # --- Auth & User Preferences ---
@@ -19,46 +31,72 @@ class TradingPreferences(BaseModel):
 
 class UserRegisterRequest(BaseModel):
     full_name: str = Field(..., min_length=2, max_length=80)
-    email: str = Field(..., min_length=5, max_length=120)
+    username: str = Field(..., min_length=3, max_length=32)
     password: str = Field(..., min_length=6, max_length=128)
+    confirm_password: str = Field(..., min_length=6, max_length=128)
 
-    @field_validator("email")
+    @field_validator("username")
     @classmethod
-    def normalize_email(cls, v: str) -> str:
-        v = v.strip().lower()
-        if "@" not in v or "." not in v.split("@")[-1]:
-            raise ValueError("Enter a valid email address.")
-        return v
+    def normalize_username(cls, v: str) -> str:
+        return _normalize_username(v)
+
+    @model_validator(mode="after")
+    def passwords_match(self) -> "UserRegisterRequest":
+        if self.password != self.confirm_password:
+            raise ValueError("Passwords do not match.")
+        return self
 
 
 class UserLoginRequest(BaseModel):
-    email: str
-    password: str
+    username: str = Field(..., min_length=3, max_length=32)
+    password: str = Field(..., min_length=1, max_length=128)
 
-    @field_validator("email")
+    @field_validator("username")
     @classmethod
-    def normalize_email(cls, v: str) -> str:
+    def normalize_username(cls, v: str) -> str:
         return v.strip().lower()
 
 
-class ForgotPasswordRequest(BaseModel):
-    email: str
-
-    @field_validator("email")
-    @classmethod
-    def normalize_email(cls, v: str) -> str:
-        return v.strip().lower()
-
-
-class ResetPasswordRequest(BaseModel):
-    token: str = Field(..., min_length=10)
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=128)
     new_password: str = Field(..., min_length=6, max_length=128)
+    confirm_new_password: str = Field(..., min_length=6, max_length=128)
+
+    @model_validator(mode="after")
+    def validate_passwords(self) -> "ChangePasswordRequest":
+        if self.new_password != self.confirm_new_password:
+            raise ValueError("New passwords do not match.")
+        if self.new_password == self.current_password:
+            raise ValueError("New password must differ from current password.")
+        return self
+
+
+class RecoverAccountRequest(BaseModel):
+    username: str = Field(..., min_length=3, max_length=32)
+    recovery_code: str = Field(..., min_length=8, max_length=64)
+    new_password: str = Field(..., min_length=6, max_length=128)
+    confirm_new_password: str = Field(..., min_length=6, max_length=128)
+
+    @field_validator("username")
+    @classmethod
+    def normalize_username(cls, v: str) -> str:
+        return v.strip().lower()
+
+    @model_validator(mode="after")
+    def passwords_match(self) -> "RecoverAccountRequest":
+        if self.new_password != self.confirm_new_password:
+            raise ValueError("New passwords do not match.")
+        return self
+
+
+class RegenerateRecoveryRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=128)
 
 
 class UserResponse(BaseModel):
     id: Union[int, str]
     full_name: str
-    email: str
+    username: str
     role: Literal["user", "admin"] = "user"
     status: Literal["active", "suspended"] = "active"
     virtual_balance: float
@@ -71,9 +109,14 @@ class UserResponse(BaseModel):
 class AuthResponse(BaseModel):
     access_token: str = ""
     token_type: str = "bearer"
-    requires_email_confirmation: bool = False
+    recovery_code: Optional[str] = None
     message: str = "Authenticated successfully."
     user: UserResponse
+
+
+class RecoveryResponse(BaseModel):
+    message: str
+    new_recovery_code: str
 
 
 class MessageResponse(BaseModel):
@@ -83,7 +126,7 @@ class MessageResponse(BaseModel):
 class AdminUserItem(BaseModel):
     id: Union[int, str]
     full_name: str
-    email: str
+    username: str
     role: Literal["user", "admin"]
     status: Literal["active", "suspended"]
     virtual_balance: float

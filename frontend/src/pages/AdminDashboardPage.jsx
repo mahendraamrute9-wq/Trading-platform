@@ -36,7 +36,7 @@ export default function AdminDashboardPage() {
     try {
       const updated = await api.adminUpdateUserStatus(targetUser.id, nextStatus);
       setUsers((prev) => prev.map((u) => (u.id === updated.id ? updated : u)));
-      setNotice(`Account ${updated.email} is now ${updated.status}.`);
+      setNotice(`Account @${updated.username} is now ${updated.status}.`);
     } catch (err) {
       setError(err.message || 'Could not update account status.');
     }
@@ -49,7 +49,7 @@ export default function AdminDashboardPage() {
     try {
       const updated = await api.adminUpdateUserRole(targetUser.id, nextRole);
       setUsers((prev) => prev.map((u) => (u.id === updated.id ? updated : u)));
-      setNotice(`Updated ${updated.email} role to ${updated.role}.`);
+      setNotice(`Updated @${updated.username} role to ${updated.role}.`);
     } catch (err) {
       setError(err.message || 'Could not update role.');
     }
@@ -66,7 +66,7 @@ export default function AdminDashboardPage() {
       render: (u) => (
         <div>
           <div className="font-semibold text-white">{u.full_name}</div>
-          <div className="text-xs text-slate-400">{u.email}</div>
+          <div className="font-num text-xs text-sky-300">@{u.username}</div>
         </div>
       ),
     },

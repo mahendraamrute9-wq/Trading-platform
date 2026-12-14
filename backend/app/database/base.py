@@ -13,7 +13,7 @@ class DatabaseRepository(ABC):
     def init_schema(self) -> None:
         """Create tables and indexes if they do not exist."""
 
-    # --- Users & Preferences ---
+    # --- Users, Profiles & Preferences ---
     @abstractmethod
     def create_user(
         self,
@@ -21,19 +21,31 @@ class DatabaseRepository(ABC):
         email: str,
         password_hash: str,
         initial_balance: float,
+        username: Optional[str] = None,
+        recovery_code_hash: Optional[str] = None,
         role: str = "user",
         status: str = "active",
         external_id: Optional[str] = None,
     ) -> dict[str, Any]:
-        """Insert a new user and return user row."""
+        """Insert a new user and corresponding profile row and return hydrated user."""
+
+    @abstractmethod
+    def get_user_by_username(self, username: str) -> Optional[dict[str, Any]]:
+        """Fetch user row by case-insensitive username from profiles."""
 
     @abstractmethod
     def get_user_by_email(self, email: str) -> Optional[dict[str, Any]]:
-        """Fetch user row by email."""
+        """Fetch user row by internal auth identifier."""
 
     @abstractmethod
     def get_user_by_id(self, user_id: UserId) -> Optional[dict[str, Any]]:
         """Fetch user row by id."""
+
+    @abstractmethod
+    def update_user_recovery_hash(
+        self, user_id: UserId, recovery_code_hash: str
+    ) -> None:
+        """Persist rotated hashed account recovery code."""
 
     @abstractmethod
     def update_user_balances(

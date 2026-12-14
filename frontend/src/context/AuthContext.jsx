@@ -29,15 +29,15 @@ export function AuthProvider({ children }) {
     loadSession();
   }, [loadSession]);
 
-  const login = async (email, password) => {
-    const res = await api.login({ email, password });
+  const login = async (username, password) => {
+    const res = await api.login({ username, password });
     localStorage.setItem('trademind_token', res.access_token);
     setUser(res.user);
     return res.user;
   };
 
-  const register = async (full_name, email, password) => {
-    const res = await api.register({ full_name, email, password });
+  const register = async (full_name, username, password, confirm_password) => {
+    const res = await api.register({ full_name, username, password, confirm_password });
     if (res.access_token) {
       localStorage.setItem('trademind_token', res.access_token);
       setUser(res.user);

@@ -1,4 +1,4 @@
-"""Authentication & security service (Supabase Auth when configured, PBKDF2+JWT locally)."""
+"""Authentication & security service (username-based auth via Supabase Auth or PBKDF2+JWT locally)."""
 
 from __future__ import annotations
 
@@ -8,9 +8,7 @@ import hmac
 import json
 import logging
 import secrets
-import smtplib
 from datetime import datetime, timedelta, timezone
-from email.message import EmailMessage
 from typing import Any, Optional, Union
 
 import httpx
@@ -22,6 +20,8 @@ from app.database import repo
 
 logger = logging.getLogger(__name__)
 security = HTTPBearer(auto_error=False)
+
+RECOVERY_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 
 
 def hash_password(password: str) -> str:
@@ -39,6 +39,31 @@ def verify_password(password: str, stored_hash: str) -> bool:
     return hmac.compare_digest(dk.hex(), hex_digest)
 
 
+def generate_recovery_code() -> str:
+    """Generate a high-entropy, human-readable 12-char backup recovery code."""
+    chars = "".join(secrets.choice(RECOVERY_ALPHABET) for _ in range(12))
+    return f"TMND-{chars[0:4]}-{chars[4:8]}-{chars[8:12]}"
+
+
+def normalize_recovery_code(code: str) -> str:
+    return "".join(ch for ch in code.strip().upper() if ch.isalnum())
+
+
+def hash_recovery_code(code: str) -> str:
+    return hash_password(normalize_recovery_code(code))
+
+
+def verify_recovery_code(code: str, stored_hash: Optional[str]) -> bool:
+    if not stored_hash:
+        return False
+    return verify_password(normalize_recovery_code(code), stored_hash)
+
+
+def make_internal_auth_email() -> str:
+    """Internal non-routable identifier required by Supabase Auth (never exposed to users)."""
+    return f"tm_{secrets.token_hex(12)}@users.trademind.internal"
+
+
 def hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
@@ -52,14 +77,14 @@ def _b64url_decode(data: str) -> bytes:
     return base64.urlsafe_b64decode((data + padding).encode("ascii"))
 
 
-def create_access_token(user_id: Union[int, str], email: str, role: str = "user") -> str:
+def create_access_token(user_id: Union[int, str], username: str, role: str = "user") -> str:
     header = _b64url_encode(json.dumps({"alg": "HS256", "typ": "JWT"}).encode("utf-8"))
     exp = datetime.now(timezone.utc) + timedelta(hours=settings.JWT_EXPIRY_HOURS)
     payload = _b64url_encode(
         json.dumps(
             {
                 "sub": str(user_id),
-                "email": email,
+                "username": username,
                 "role": role,
                 "exp": int(exp.timestamp()),
             }
@@ -89,7 +114,7 @@ def decode_access_token(token: str) -> Optional[dict[str, Any]]:
 
 
 class SupabaseAuthClient:
-    """HTTP client for Supabase GoTrue Auth REST endpoints (Publishable/Anon + Bearer user JWT)."""
+    """Backend-only client for Supabase GoTrue Auth REST API (supports Publishable + Secret keys)."""
 
     @property
     def base_url(self) -> str:
@@ -99,7 +124,15 @@ class SupabaseAuthClient:
     def publishable_key(self) -> str:
         return settings.SUPABASE_PUBLISHABLE_KEY
 
-    def _headers(self, bearer: Optional[str] = None) -> dict[str, str]:
+    @property
+    def secret_key(self) -> str:
+        return settings.SUPABASE_SECRET_KEY
+
+    @staticmethod
+    def _is_legacy_jwt(key: str) -> bool:
+        return key.count(".") == 2 and not key.startswith(("sb_secret_", "sb_publishable_"))
+
+    def _public_headers(self, bearer: Optional[str] = None) -> dict[str, str]:
         headers = {
             "apikey": self.publishable_key,
             "Content-Type": "application/json",
@@ -108,122 +141,85 @@ class SupabaseAuthClient:
             headers["Authorization"] = f"Bearer {bearer}"
         return headers
 
-    def sign_up(self, full_name: str, email: str, password: str) -> dict[str, Any]:
+    def _admin_headers(self) -> dict[str, str]:
+        headers = {
+            "apikey": self.secret_key,
+            "Content-Type": "application/json",
+        }
+        if self._is_legacy_jwt(self.secret_key):
+            headers["Authorization"] = f"Bearer {self.secret_key}"
+        return headers
+
+    def admin_create_user(
+        self, full_name: str, username: str, internal_email: str, password: str
+    ) -> dict[str, Any]:
+        """Create a confirmed auth.users identity via Supabase Admin API (no email sent)."""
         with httpx.Client(timeout=15.0) as client:
             resp = client.post(
-                f"{self.base_url}/auth/v1/signup",
-                headers=self._headers(),
+                f"{self.base_url}/auth/v1/admin/users",
+                headers=self._admin_headers(),
                 json={
-                    "email": email,
+                    "email": internal_email,
                     "password": password,
-                    "data": {"full_name": full_name},
+                    "email_confirm": True,
+                    "user_metadata": {"full_name": full_name, "username": username},
                 },
             )
             data = resp.json() if resp.text else {}
             if resp.status_code >= 400:
-                msg = data.get("msg") or data.get("error_description") or data.get("message") or "Registration failed."
-                if "already registered" in msg.lower() or "already exists" in msg.lower():
-                    raise HTTPException(
-                        status_code=status.HTTP_409_CONFLICT,
-                        detail="An account with this email already exists. Please log in.",
-                    )
+                msg = data.get("msg") or data.get("message") or "Supabase registration failed."
                 raise HTTPException(status_code=resp.status_code, detail=msg)
-            # When email confirmation is enabled, Supabase returns 200 with empty identities for duplicate emails
-            user_obj = data.get("user") if isinstance(data.get("user"), dict) else data
-            if isinstance(user_obj, dict) and user_obj.get("identities") == []:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail="An account with this email already exists. Please log in.",
-                )
             return data
 
-    def sign_in(self, email: str, password: str) -> dict[str, Any]:
+    def admin_update_password(self, user_id: str, new_password: str) -> None:
+        with httpx.Client(timeout=15.0) as client:
+            resp = client.put(
+                f"{self.base_url}/auth/v1/admin/users/{user_id}",
+                headers=self._admin_headers(),
+                json={"password": new_password},
+            )
+            if resp.status_code >= 400:
+                data = resp.json() if resp.text else {}
+                msg = data.get("msg") or data.get("message") or "Could not update password."
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=msg)
+
+    def sign_in(self, internal_email: str, password: str) -> dict[str, Any]:
         with httpx.Client(timeout=15.0) as client:
             resp = client.post(
                 f"{self.base_url}/auth/v1/token?grant_type=password",
-                headers=self._headers(),
-                json={"email": email, "password": password},
+                headers=self._public_headers(),
+                json={"email": internal_email, "password": password},
             )
             data = resp.json() if resp.text else {}
             if resp.status_code >= 400:
-                msg = data.get("error_description") or data.get("msg") or "Invalid email or password."
-                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=msg)
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Invalid username or password.",
+                )
             return data
 
     def get_user(self, access_token: str) -> Optional[dict[str, Any]]:
         with httpx.Client(timeout=15.0) as client:
             resp = client.get(
                 f"{self.base_url}/auth/v1/user",
-                headers=self._headers(bearer=access_token),
+                headers=self._public_headers(bearer=access_token),
             )
             if resp.status_code != 200:
                 return None
             return resp.json()
-
-    def recover_password(self, email: str) -> None:
-        with httpx.Client(timeout=15.0) as client:
-            resp = client.post(
-                f"{self.base_url}/auth/v1/recover",
-                headers=self._headers(),
-                json={
-                    "email": email,
-                    "redirect_to": settings.PASSWORD_RESET_REDIRECT_URL,
-                },
-            )
-            if resp.status_code >= 500:
-                logger.warning("Supabase password recovery failed: %s", resp.text)
-
-    def reset_password_with_token(self, recovery_access_token: str, new_password: str) -> None:
-        with httpx.Client(timeout=15.0) as client:
-            resp = client.put(
-                f"{self.base_url}/auth/v1/user",
-                headers=self._headers(bearer=recovery_access_token),
-                json={"password": new_password},
-            )
-            if resp.status_code >= 400:
-                data = resp.json() if resp.text else {}
-                msg = data.get("msg") or data.get("message") or "Invalid or expired recovery link."
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=msg)
 
     def logout(self, access_token: str) -> None:
         try:
             with httpx.Client(timeout=10.0) as client:
                 client.post(
                     f"{self.base_url}/auth/v1/logout",
-                    headers=self._headers(bearer=access_token),
+                    headers=self._public_headers(bearer=access_token),
                 )
         except Exception:
             pass
 
 
 supabase_auth = SupabaseAuthClient()
-
-
-def send_reset_email_smtp(to_email: str, reset_url: str) -> bool:
-    """Send password reset email over SMTP when configured (never logs tokens)."""
-    if not settings.SMTP_HOST:
-        return False
-    msg = EmailMessage()
-    msg["Subject"] = "TradeMind AI — Password Reset Request"
-    msg["From"] = settings.SMTP_FROM
-    msg["To"] = to_email
-    msg.set_content(
-        "Hello,\n\n"
-        "You requested a password reset for your TradeMind AI paper trading account.\n"
-        f"Open the link below within {settings.PASSWORD_RESET_EXPIRY_MINUTES} minutes to set a new password:\n\n"
-        f"{reset_url}\n\n"
-        "If you did not request this, you can safely ignore this email.\n"
-    )
-    try:
-        with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=10) as server:
-            server.starttls()
-            if settings.SMTP_USER and settings.SMTP_PASSWORD:
-                server.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
-            server.send_message(msg)
-        return True
-    except Exception as exc:
-        logger.warning("Failed sending SMTP reset email: %s", exc)
-        return False
 
 
 def _resolve_user_from_token(token: str) -> dict[str, Any]:
@@ -240,18 +236,17 @@ def _resolve_user_from_token(token: str) -> dict[str, Any]:
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid or expired Supabase session token.",
             )
-        user = repo.get_user_by_id(supa_user["id"]) or repo.get_user_by_email(
-            (supa_user.get("email") or "").lower()
-        )
+        user = repo.get_user_by_id(supa_user["id"])
         if not user:
             meta = supa_user.get("user_metadata") or {}
-            email = (supa_user.get("email") or "").lower()
-            role = "admin" if email in settings.ADMIN_EMAILS else "user"
+            uname = (meta.get("username") or f"trader_{str(supa_user['id'])[:8]}").lower()
+            role = "admin" if uname in settings.ADMIN_USERNAMES else "user"
             user = repo.create_user(
-                full_name=meta.get("full_name") or email.split("@")[0],
-                email=email,
+                full_name=meta.get("full_name") or uname,
+                email=supa_user.get("email") or make_internal_auth_email(),
                 password_hash="supabase-managed",
                 initial_balance=settings.INITIAL_VIRTUAL_BALANCE,
+                username=uname,
                 role=role,
                 external_id=str(supa_user["id"]),
             )

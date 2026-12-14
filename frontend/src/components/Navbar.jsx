@@ -13,6 +13,7 @@ import {
   Search,
   ShieldCheck,
   Sparkles,
+  User,
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -132,11 +133,19 @@ export default function Navbar() {
             <>
               <div className="hidden items-center gap-2 rounded-lg border border-navy-700 bg-navy-950/80 px-3 py-1.5 text-xs sm:flex">
                 <Sparkles className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
-                <span className="text-slate-400">Virtual Cash:</span>
+                <span className="text-slate-400">Cash:</span>
                 <span className="font-num font-semibold text-emerald-400">
                   {formatINR(user.virtual_balance)}
                 </span>
               </div>
+              <Link
+                to="/account"
+                aria-current={isCurrent('/account') ? 'page' : undefined}
+                className="nav-link hidden items-center gap-1.5 rounded-lg border border-navy-700 bg-navy-800 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-sky-500/50 sm:inline-flex"
+              >
+                <User className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
+                <span>@{user.username}</span>
+              </Link>
               <button
                 type="button"
                 onClick={handleLogout}
@@ -183,7 +192,7 @@ export default function Navbar() {
         >
           <ul className="flex flex-col gap-1">
             {(user
-              ? navItems
+              ? [...navItems, { to: '/account', label: `Account (@${user.username})`, icon: User }]
               : [
                   { to: '/', label: 'Home', icon: Activity },
                   { to: '/stocks', label: 'Explore Markets', icon: Search },

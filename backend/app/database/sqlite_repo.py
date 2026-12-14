@@ -1,13 +1,14 @@
-"""SQLite implementation of DatabaseRepository."""
+"""SQLite implementation of DatabaseRepository (preserving existing accounts + profiles table)."""
 
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator, Optional, Union
+from typing import Any, Iterator, Optional
 
 from app.config import DEFAULT_TRADING_PREFERENCES, settings
 from app.database.base import DatabaseRepository, UserId
@@ -42,6 +43,21 @@ class SQLiteRepository(DatabaseRepository):
         if column not in cols:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition};")
 
+    @staticmethod
+    def _derive_unique_username(conn: sqlite3.Connection, raw: str, uid: int) -> str:
+        base = re.sub(r"[^a-z0-9_.-]", "", raw.split("@")[0].lower())
+        if len(base) < 3 or not base[0].isalnum():
+            base = f"trader_{uid}"
+        base = base[:26]
+        candidate = base
+        suffix = 1
+        while conn.execute(
+            "SELECT 1 FROM profiles WHERE LOWER(username) = LOWER(?)", (candidate,)
+        ).fetchone():
+            candidate = f"{base}_{suffix}"
+            suffix += 1
+        return candidate
+
     def init_schema(self) -> None:
         default_prefs = json.dumps(DEFAULT_TRADING_PREFERENCES)
         with self._connect() as conn:
@@ -51,6 +67,7 @@ class SQLiteRepository(DatabaseRepository):
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     full_name TEXT NOT NULL,
                     email TEXT NOT NULL UNIQUE,
+                    username TEXT,
                     password_hash TEXT NOT NULL,
                     role TEXT NOT NULL DEFAULT 'user',
                     status TEXT NOT NULL DEFAULT 'active',
@@ -59,6 +76,17 @@ class SQLiteRepository(DatabaseRepository):
                     preferences_json TEXT NOT NULL DEFAULT '{}',
                     last_login_at TEXT,
                     created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS profiles (
+                    id INTEGER PRIMARY KEY,
+                    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                    full_name TEXT NOT NULL,
+                    auth_email TEXT NOT NULL UNIQUE,
+                    recovery_code_hash TEXT,
+                    updated_at TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (id) REFERENCES users(id) ON DELETE CASCADE
                 );
 
                 CREATE TABLE IF NOT EXISTS holdings (
@@ -163,9 +191,10 @@ class SQLiteRepository(DatabaseRepository):
 
                 CREATE INDEX IF NOT EXISTS idx_orders_user_status ON orders(user_id, status);
                 CREATE INDEX IF NOT EXISTS idx_ai_predictions_symbol_id ON ai_predictions(symbol, id DESC);
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_profiles_username_lower ON profiles(LOWER(username));
                 """
             )
-            # Safe forward migrations for existing databases
+            self._ensure_column(conn, "users", "username", "TEXT")
             self._ensure_column(conn, "users", "role", "TEXT NOT NULL DEFAULT 'user'")
             self._ensure_column(conn, "users", "status", "TEXT NOT NULL DEFAULT 'active'")
             self._ensure_column(
@@ -179,6 +208,25 @@ class SQLiteRepository(DatabaseRepository):
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_ai_predictions_user_id ON ai_predictions(user_id, id DESC);"
             )
+
+            # Non-destructive backfill of profiles for any existing user rows
+            existing_users = conn.execute(
+                """
+                SELECT u.* FROM users u
+                LEFT JOIN profiles p ON p.id = u.id
+                WHERE p.id IS NULL
+                """
+            ).fetchall()
+            for u in existing_users:
+                uname = u["username"] or self._derive_unique_username(conn, u["email"], u["id"])
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO profiles (id, username, full_name, auth_email, updated_at, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (u["id"], uname.lower(), u["full_name"], u["email"], u["created_at"], u["created_at"]),
+                )
+                conn.execute("UPDATE users SET username = ? WHERE id = ?", (uname.lower(), u["id"]))
 
     @staticmethod
     def _now_iso() -> str:
@@ -199,7 +247,26 @@ class SQLiteRepository(DatabaseRepository):
             except Exception:
                 pass
         d["preferences"] = prefs
+        if not d.get("username") and d.get("email"):
+            d["username"] = str(d["email"]).split("@")[0].lower()
         return d
+
+    def _select_user_joined(self, conn: sqlite3.Connection, where: str, param: Any) -> Optional[dict[str, Any]]:
+        row = conn.execute(
+            f"""
+            SELECT u.*,
+                   COALESCE(p.username, u.username) AS username,
+                   COALESCE(p.full_name, u.full_name) AS full_name,
+                   COALESCE(p.auth_email, u.email) AS auth_email,
+                   p.recovery_code_hash AS recovery_code_hash
+            FROM users u
+            LEFT JOIN profiles p ON p.id = u.id
+            WHERE {where}
+            LIMIT 1
+            """,
+            (param,),
+        ).fetchone()
+        return self._hydrate_user(row)
 
     def create_user(
         self,
@@ -207,41 +274,64 @@ class SQLiteRepository(DatabaseRepository):
         email: str,
         password_hash: str,
         initial_balance: float,
+        username: Optional[str] = None,
+        recovery_code_hash: Optional[str] = None,
         role: str = "user",
         status: str = "active",
         external_id: Optional[str] = None,
     ) -> dict[str, Any]:
         now = self._now_iso()
         prefs_json = json.dumps(DEFAULT_TRADING_PREFERENCES)
+        clean_username = (username or email.split("@")[0]).strip().lower()
         with self._connect() as conn:
             cur = conn.execute(
                 """
                 INSERT INTO users (
-                    full_name, email, password_hash, role, status,
+                    full_name, email, username, password_hash, role, status,
                     virtual_balance, realised_pnl, preferences_json, last_login_at, created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, 0.0, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 0.0, ?, ?, ?)
                 """,
-                (full_name, email, password_hash, role, status, initial_balance, prefs_json, now, now),
+                (
+                    full_name,
+                    email,
+                    clean_username,
+                    password_hash,
+                    role,
+                    status,
+                    initial_balance,
+                    prefs_json,
+                    now,
+                    now,
+                ),
             )
             user_id = cur.lastrowid
+            conn.execute(
+                """
+                INSERT INTO profiles (id, username, full_name, auth_email, recovery_code_hash, updated_at, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (user_id, clean_username, full_name, email, recovery_code_hash, now, now),
+            )
             for sym in ("RELIANCE.NS", "TCS.NS", "INFY.NS", "HDFCBANK.NS"):
                 conn.execute(
                     "INSERT OR IGNORE INTO watchlist (user_id, symbol, added_at) VALUES (?, ?, ?)",
                     (user_id, sym, now),
                 )
-            row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
-            return self._hydrate_user(row)  # type: ignore[return-value]
+            return self._select_user_joined(conn, "u.id = ?", user_id)  # type: ignore[return-value]
+
+    def get_user_by_username(self, username: str) -> Optional[dict[str, Any]]:
+        clean = username.strip().lower()
+        with self._connect() as conn:
+            return self._select_user_joined(conn, "LOWER(COALESCE(p.username, u.username)) = ?", clean)
 
     def get_user_by_email(self, email: str) -> Optional[dict[str, Any]]:
         with self._connect() as conn:
-            row = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
-            return self._hydrate_user(row)
+            return self._select_user_joined(conn, "LOWER(COALESCE(p.auth_email, u.email)) = ?", email.lower())
 
     def get_user_by_id(self, user_id: UserId) -> Optional[dict[str, Any]]:
         with self._connect() as conn:
-            row = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
-            return self._hydrate_user(row)
+            return self._select_user_joined(conn, "u.id = ?", int(user_id))
 
     def update_user_balances(
         self, user_id: UserId, virtual_balance: float, realised_pnl: float
@@ -267,6 +357,14 @@ class SQLiteRepository(DatabaseRepository):
                 (password_hash, int(user_id)),
             )
 
+    def update_user_recovery_hash(self, user_id: UserId, recovery_code_hash: str) -> None:
+        now = self._now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE profiles SET recovery_code_hash = ?, updated_at = ? WHERE id = ?",
+                (recovery_code_hash, now, int(user_id)),
+            )
+
     def update_user_preferences(
         self, user_id: UserId, preferences: dict[str, Any]
     ) -> dict[str, Any]:
@@ -277,16 +375,19 @@ class SQLiteRepository(DatabaseRepository):
                 "UPDATE users SET preferences_json = ? WHERE id = ?",
                 (json.dumps(merged), int(user_id)),
             )
-            row = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
-            return self._hydrate_user(row)  # type: ignore[return-value]
+            return self._select_user_joined(conn, "u.id = ?", int(user_id))  # type: ignore[return-value]
 
     def list_users(self) -> list[dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT id, full_name, email, role, status, virtual_balance, realised_pnl, last_login_at, created_at
-                FROM users
-                ORDER BY id DESC
+                SELECT u.id,
+                       COALESCE(p.full_name, u.full_name) AS full_name,
+                       COALESCE(p.username, u.username) AS username,
+                       u.role, u.status, u.virtual_balance, u.realised_pnl, u.last_login_at, u.created_at
+                FROM users u
+                LEFT JOIN profiles p ON p.id = u.id
+                ORDER BY u.id DESC
                 """
             ).fetchall()
             return [dict(r) for r in rows]
@@ -299,8 +400,11 @@ class SQLiteRepository(DatabaseRepository):
             )
             row = conn.execute(
                 """
-                SELECT id, full_name, email, role, status, virtual_balance, realised_pnl, last_login_at, created_at
-                FROM users WHERE id = ?
+                SELECT u.id, COALESCE(p.full_name, u.full_name) AS full_name,
+                       COALESCE(p.username, u.username) AS username,
+                       u.role, u.status, u.virtual_balance, u.realised_pnl, u.last_login_at, u.created_at
+                FROM users u LEFT JOIN profiles p ON p.id = u.id
+                WHERE u.id = ?
                 """,
                 (int(user_id),),
             ).fetchone()
@@ -314,8 +418,11 @@ class SQLiteRepository(DatabaseRepository):
             )
             row = conn.execute(
                 """
-                SELECT id, full_name, email, role, status, virtual_balance, realised_pnl, last_login_at, created_at
-                FROM users WHERE id = ?
+                SELECT u.id, COALESCE(p.full_name, u.full_name) AS full_name,
+                       COALESCE(p.username, u.username) AS username,
+                       u.role, u.status, u.virtual_balance, u.realised_pnl, u.last_login_at, u.created_at
+                FROM users u LEFT JOIN profiles p ON p.id = u.id
+                WHERE u.id = ?
                 """,
                 (int(user_id),),
             ).fetchone()

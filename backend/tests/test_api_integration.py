@@ -76,7 +76,12 @@ def test_full_user_journey(client: TestClient) -> None:
     # 2. Register user -> ₹1,00,000 initial balance
     reg = client.post(
         "/api/auth/register",
-        json={"full_name": "Rohan Verma", "email": "rohan@example.com", "password": "Password123"},
+        json={
+            "full_name": "Rohan Verma",
+            "username": "rohan_verma",
+            "password": "Password123",
+            "confirm_password": "Password123",
+        },
     )
     assert reg.status_code == 201
     token = reg.json()["access_token"]
@@ -162,7 +167,12 @@ def test_system_status_and_order_lifecycle(client: TestClient) -> None:
 
     reg = client.post(
         "/api/auth/register",
-        json={"full_name": "Ananya Iyer", "email": "ananya@example.com", "password": "Password123"},
+        json={
+            "full_name": "Ananya Iyer",
+            "username": "ananya_iyer",
+            "password": "Password123",
+            "confirm_password": "Password123",
+        },
     )
     assert reg.status_code == 201
     headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
